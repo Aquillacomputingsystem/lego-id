@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BrickID — first-run setup</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .authwrap { max-width: 420px; margin: 12vh auto 0; padding: 0 16px; }
+  .authcard { background:#1a1c20; border:1px solid #2c3038; border-radius:12px;
+              padding:26px 24px; }
+  .authcard h1 { font-size:1.15rem; margin:0 0 6px; }
+  .authcard p.sub { margin:0 0 20px; color:#9aa3ad; font-size:.85rem; line-height:1.45; }
+  .authcard label { display:block; font-size:.78rem; color:#9aa3ad;
+                    margin:14px 0 5px; letter-spacing:.02em; }
+  .authcard input { width:100%; box-sizing:border-box; padding:10px 12px;
+                    background:#12141a; border:1px solid #2c3038; border-radius:8px;
+                    color:#e8eaed; font-size:.92rem; }
+  .authcard input:focus { outline:none; border-color:#5a8dee; }
+  .authcard button { width:100%; margin-top:22px; padding:11px; background:#3f6fd8;
+                     border:0; border-radius:8px; color:#fff; font-size:.92rem;
+                     cursor:pointer; }
+  .authcard button:disabled { opacity:.5; cursor:default; }
+  .err { margin-top:14px; padding:9px 12px; background:#3a1e1e; border:1px solid #7a3232;
+         border-radius:8px; color:#f0b3b3; font-size:.82rem; }
+  .hint { margin-top:16px; color:#6f7782; font-size:.76rem; line-height:1.4; }
+</style>
+</head>
+<body>
+<div class="authwrap">
+  <div class="authcard">
+    <h1>First-run setup</h1>
+    <p class="sub">Create the administrator account for this BrickID instance.
+       You can add further users after signing in.</p>
+    <form id="f">
+      <label for="u">Username</label>
+      <input id="u" name="username" autocomplete="username" autocapitalize="none" required>
+      <label for="p">Password</label>
+      <input id="p" name="password" type="password" autocomplete="new-password" required>
+      <label for="c">Confirm password</label>
+      <input id="c" name="confirm" type="password" autocomplete="new-password" required>
+      <button id="go" type="submit">Create administrator</button>
+    </form>
+    <div class="err" id="err" style="display:none"></div>
+    <div class="hint">Minimum 10 characters. Passwords are stored as PBKDF2-SHA256 hashes in the container volume.</div>
+  </div>
+</div>
+<script>
+const f = document.getElementById('f');
+const err = document.getElementById('err');
+const go = document.getElementById('go');
+f.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  err.style.display = 'none';
+  const u = document.getElementById('u').value.trim();
+  const p = document.getElementById('p').value;
+  const c = document.getElementById('c').value;
+  if (p !== c) {
+    err.textContent = 'Passwords do not match.';
+    err.style.display = 'block';
+    return;
+  }
+  go.disabled = true;
+  try {
+    const r = await fetch('/api/setup', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({username: u, password: p})
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Setup failed');
+    location.href = '/';
+  } catch (e) {
+    err.textContent = e.message;
+    err.style.display = 'block';
+    go.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

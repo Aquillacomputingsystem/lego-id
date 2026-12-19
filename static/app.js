@@ -18,6 +18,27 @@ let picked = null;      // {part, name}
 let stream = null;
 
 /* ------------------------------------------------------------------ status */
+async function refreshMe() {
+  try {
+    const r = await fetch('/api/me');
+    if (r.status === 401) { location.href = '/login'; return; }
+    const d = await r.json();
+    const who = $('#who');
+    if (!who) return;
+    who.textContent = '';
+    const b = document.createElement('b');
+    b.textContent = d.user.username;
+    who.appendChild(b);
+    const out = document.createElement('button');
+    out.textContent = 'Sign out';
+    out.onclick = async () => {
+      await fetch('/api/logout', { method: 'POST', body: '{}' });
+      location.href = '/login';
+    };
+    who.appendChild(out);
+  } catch (e) { /* non-fatal */ }
+}
+
 async function refreshStatus() {
   const r = await fetch('/api/status').then(r => r.json());
   $('#status').textContent =
@@ -319,6 +340,7 @@ function wire() {
   $('#btn-clear').onclick = clearPile;
   $('#btn-peel').onclick = refreshPeel;
   refreshStatus();
+  refreshMe();
   refreshPile();
   refreshPeel();
 }

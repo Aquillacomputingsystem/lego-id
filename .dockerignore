@@ -3,6 +3,8 @@ data/
 index.pkl
 pile.json
 server.log
+auth.json
+auth.json.tmp
 library/
 photos/
 refs/

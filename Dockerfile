@@ -13,7 +13,7 @@ RUN apt-get update \
 
 # Read-only code. Runtime state (data/, index.pkl, pile.json) is the
 # /app volume, seeded from /app/code on first start by the entrypoint.
-COPY app.py match.py peel.py setup.sh /app/code/
+COPY app.py auth.py match.py peel.py setup.sh /app/code/
 COPY static /app/code/static/
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 

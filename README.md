@@ -45,6 +45,33 @@ Other endpoints: `/api/status`, `/api/search`, `/api/parts/<pn>`, `/api/pile`,
 `/api/confirm`, `/api/undo`, `/api/remove`, `/api/pile/import`,
 `/api/pile/clear`, `/api/confirm-set`, `/api/peel`.
 
+## Authentication
+
+Every route is behind a session except `/api/status` (kept open for the
+Docker healthcheck — it exposes counts only, no user data).
+
+- **First run** — with no admin account, every route redirects to `/setup`.
+  Create the admin there. Once one exists, `/setup` returns 409 forever;
+  the check is "is there an admin", not "are there any users", so deleting
+  a user can never reopen the creation path.
+- **Sessions** — `<sid>|<user>|<exp>.<hmac>` signed with a secret in
+  `auth.json`. Stateless: restarts don't log anyone out, and deleting a user
+  kills their existing cookies immediately. Cookie is `HttpOnly`,
+  `SameSite=Lax`, 30-day Max-Age, and `Secure` when `X-Forwarded-Proto: https`
+  (i.e. behind Nginx Proxy Manager).
+- **Logins** — rate-limited to 10 attempts per 5 minutes per IP. Wrong user
+  and wrong password return the same message; a missing user still burns a
+  PBKDF2 round so timing doesn't leak account existence.
+- **Users** — admin-only: `POST /api/users` (username, password, role),
+  `POST /api/users/delete`. You can't delete yourself, and the last admin
+  can't be deleted.
+- **Storage** — `auth.json` on the volume, mode 0600, PBKDF2-HMAC-SHA256 with
+  600k iterations and a per-user salt. It is gitignored and dockerignored.
+
+Endpoints: `POST /api/setup`, `/api/login`, `/api/logout`, `/api/users`,
+`/api/users/delete`; `GET /api/me` (current user, plus the user list for
+admins), `/api/authstate`.
+
 ## Docker (GHCR)
 
 The image is published to GitHub Container Registry by
@@ -187,7 +214,10 @@ Synthetic tests (random subsets of real sets, so the truth is known):
 
 ```
 app.py           stage 1 web UI backend (stdlib http.server, no deps)
+auth.py          users, PBKDF2 hashing, stateless signed sessions, rate limit
+auth.json        users + session secret (volume, 0600, gitignored — NEVER commit)
 static/          the single-page front end (index.html, app.js, style.css)
+                 plus login.html and setup.html for the auth gate
 pile.json        the confirmed pile, persisted as you go
 peel.py          the matcher
 match.py         index loader + plain overlap ranking

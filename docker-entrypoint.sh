@@ -7,10 +7,17 @@
 # relative to its own directory (which is how match.py and app.py work).
 set -e
 
-for f in app.py match.py peel.py setup.sh; do
+for f in app.py auth.py match.py peel.py setup.sh; do
     [ -f "/app/$f" ] || cp "/app/code/$f" "/app/$f"
 done
-[ -d /app/static ] || cp -r /app/code/static /app/static
+# Always refresh the code on start so a new image takes effect on restart,
+# while auth.json and pile.json stay put on the volume.
+cp "/app/code/app.py" "/app/app.py"
+cp "/app/code/auth.py" "/app/auth.py"
+cp "/app/code/match.py" "/app/match.py"
+cp "/app/code/peel.py" "/app/peel.py"
+[ -f /app/setup.sh ] || cp /app/code/setup.sh /app/setup.sh
+rm -rf /app/static && cp -r /app/code/static /app/static
 
 if [ ! -s /app/index.pkl ] || [ ! -s /app/data/inventory_parts.csv ]; then
     echo "[brickid] no index found — fetching catalogue (once, ~30s)"

@@ -8,6 +8,10 @@ index.pkl
 pile.json
 server.log
 
+# Auth store — users, password hashes, session secret. NEVER commit.
+auth.json
+auth.json.tmp
+
 # Cached LDraw renders
 library/
 

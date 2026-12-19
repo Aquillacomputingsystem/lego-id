@@ -37,6 +37,7 @@ sys.path.insert(0, HERE)
 
 from match import load, build_idf, build_reverse, build_reverse_pn
 from peel import peel, re_alt
+import auth
 
 STATIC = os.path.join(HERE, "static")
 PILE_FILE = os.path.join(HERE, "pile.json")
@@ -282,20 +283,94 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    # -- auth helpers
+    def _cookies(self):
+        out = {}
+        raw = self.headers.get("Cookie") or ""
+        for bit in raw.split(";"):
+            if "=" in bit:
+                k, _, v = bit.partition("=")
+                out[k.strip()] = v.strip()
+        return out
+
+    def _secure(self):
+        # Trust the proxy header: behind NPM the browser talks HTTPS but the
+        # app sees plain HTTP, so cookie Secure must follow X-Forwarded-Proto.
+        return (self.headers.get("X-Forwarded-Proto", "").lower() == "https")
+
+    def _user(self):
+        tok = self._cookies().get(auth.COOKIE_NAME)
+        return auth.read_token(tok) if tok else None
+
+    def _redirect(self, where, code=302):
+        self.send_response(code)
+        self.send_header("Location", where)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _static_asset(self, p):
+        """Serve /static/<name> with a strict whitelist -- no path traversal."""
+        name = p[len("/static/"):]
+        if "/" in name or "\\" in name or name in ("", ".", ".."):
+            return self._json({"error": "no route"}, 404)
+        path = os.path.join(STATIC, name)
+        if not os.path.isfile(path):
+            return self._json({"error": "not found"}, 404)
+        ctype = {
+            ".js": "application/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".html": "text/html; charset=utf-8",
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".svg": "image/svg+xml",
+        }.get(os.path.splitext(name)[1], "application/octet-stream")
+        return self._file(path, ctype)
+
+    def _deny(self):
+        """Unauthenticated: API gets 401 JSON, pages get a redirect to /login."""
+        if self.path.startswith("/api/"):
+            return self._json({"error": "auth required"}, 401)
+        return self._redirect("/login")
+
     # -- routes
     def do_GET(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         p = u.path
 
+        # ---- auth gate (everything except the health check)
+        if p != "/api/status":
+            data = auth.load()
+            if not auth.has_admin(data):
+                # First run: every route funnels to /setup so there is no way
+                # to reach the app before an admin exists.
+                if p in ("/setup", "/api/setup"):
+                    return self._file(os.path.join(STATIC, "setup.html"))
+                if p.startswith("/static/"):
+                    return self._static_asset(p)
+                if p.startswith("/api/"):
+                    return self._json({"error": "setup required",
+                                       "needs_setup": True}, 403)
+                return self._redirect("/setup")
+
+            user = self._user()
+            if p == "/setup":
+                # Setup already done -- refuse to reopen the creation path.
+                return self._json({"error": "already set up"}, 409)
+            if p in ("/login", "/api/authstate"):
+                if p == "/login":
+                    return self._file(os.path.join(STATIC, "login.html"))
+                return self._json({"needs_setup": False,
+                                   "authenticated": bool(user)})
+            if not user:
+                if p.startswith("/static/"):
+                    return self._static_asset(p)
+                return self._deny()
+
         if p == "/" or p == "/index.html":
             return self._file(os.path.join(STATIC, "index.html"))
-        if p == "/static/app.js":
-            return self._file(os.path.join(STATIC, "app.js"),
-                              "application/javascript; charset=utf-8")
-        if p == "/static/style.css":
-            return self._file(os.path.join(STATIC, "style.css"),
-                              "text/css; charset=utf-8")
+        if p.startswith("/static/"):
+            return self._static_asset(p)
 
         if p == "/api/status":
             eng = engine()
@@ -339,6 +414,15 @@ class Handler(BaseHTTPRequestHandler):
             color = unquote(bits[1]) if len(bits) > 1 else ""
             return self._json({"url": thumb_part(pn, color)})
 
+        if p == "/api/me":
+            u2 = self._user()
+            if not u2:
+                return self._json({"error": "auth required"}, 401)
+            out = {"user": u2}
+            if u2.get("role") == "admin":
+                out["users"] = auth.list_users(auth.load())
+            return self._json(out)
+
         if p == "/api/pile":
             pile = load_pile()
             d = engine()["data"]
@@ -366,6 +450,82 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         p = u.path
         body = self._body()
+
+        # ---- auth endpoints (reachable without a session)
+        if p == "/api/setup":
+            data = auth.load()
+            if auth.has_admin(data):
+                return self._json({"error": "already set up"}, 409)
+            username = str(body.get("username", "")).strip()
+            password = str(body.get("password", ""))
+            user, err = auth.create_user(username, password, role="admin")
+            if err:
+                return self._json({"error": err}, 400)
+            tok = auth.make_token(user["username"])
+            body_bytes = json.dumps({"ok": True, "user": user}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Set-Cookie",
+                             auth.cookie_header(tok, secure=self._secure()))
+            self.end_headers()
+            self.wfile.write(body_bytes)
+            return
+
+        if p == "/api/login":
+            ip = self.client_address[0]
+            if auth.limiter.blocked(ip):
+                return self._json(
+                    {"error": "Too many attempts. Try again in a few minutes."}, 429)
+            username = str(body.get("username", "")).strip()
+            password = str(body.get("password", ""))
+            user = auth.authenticate(username, password)
+            if not user:
+                auth.limiter.record(ip)
+                # Deliberately identical for unknown user and bad password.
+                return self._json({"error": "Incorrect username or password."}, 401)
+            auth.limiter.reset(ip)
+            tok = auth.make_token(user["username"])
+            body_bytes = json.dumps({"ok": True, "user": user}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Set-Cookie",
+                             auth.cookie_header(tok, secure=self._secure()))
+            self.end_headers()
+            self.wfile.write(body_bytes)
+            return
+
+        if p == "/api/logout":
+            body_bytes = json.dumps({"ok": True}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Set-Cookie",
+                             auth.clear_cookie_header(secure=self._secure()))
+            self.end_headers()
+            self.wfile.write(body_bytes)
+            return
+
+        # ---- everything below needs a session
+        user = self._user()
+        if not user:
+            return self._json({"error": "auth required"}, 401)
+
+        # user management (admin only)
+        if p == "/api/users":
+            if user.get("role") != "admin":
+                return self._json({"error": "admin only"}, 403)
+            username = str(body.get("username", "")).strip()
+            password = str(body.get("password", ""))
+            role = "admin" if body.get("role") == "admin" else "user"
+            new_user, err = auth.create_user(username, password, role=role)
+            if err:
+                return self._json({"error": err}, 400)
+            return self._json({"ok": True, "user": new_user})
 
         if p == "/api/confirm":
             part = str(body.get("part", "")).strip()
@@ -450,6 +610,14 @@ class Handler(BaseHTTPRequestHandler):
             with _pile_lock:
                 save_pile({"entries": []})
             return self._json({"ok": True, "count": 0})
+
+        if p == "/api/users/delete":
+            if user.get("role") != "admin":
+                return self._json({"error": "admin only"}, 403)
+            err = auth.delete_user(str(body.get("username", "")), user["username"])
+            if err:
+                return self._json({"error": err}, 400)
+            return self._json({"ok": True})
 
         if p == "/api/confirm-set":
             # record that a candidate set is confirmed; subtract its parts
