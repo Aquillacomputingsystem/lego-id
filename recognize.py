@@ -100,6 +100,13 @@ def _cdn_thumb(part, colour=None, lookup=None):
     return f"{base}0/{part}.png"
 
 
+def render_url(part, colour=""):
+    """Same-origin URL the app's /render/ endpoint serves.  The browser cannot
+    reliably load cross-origin CDN images, so hits point at our own proxy."""
+    from urllib.parse import quote
+    return f"/render/{quote(str(part), safe='')}/{colour or 'auto'}.png"
+
+
 def _fetch_render(part, colours):
     """Fetch one LDraw render for a part, trying its known colours in turn."""
     os.makedirs(LIBRARY, exist_ok=True)
@@ -219,7 +226,7 @@ def recognise(photo_path, data, colour=None, limit=6, pool_max=1200):
             "part": p,
             "name": data["part_names"].get(p, ""),
             "score": round(float(val), 4),
-            "thumb": f"/library/{p}.png" if os.path.exists(lib) else _cdn_thumb(p, colour),
+            "thumb": f"/library/{p}.png" if os.path.exists(lib) else render_url(p, colour or ""),
         })
     return {"hits": hits, "error": None, "pool": len(names),
             "colour": colour or None}

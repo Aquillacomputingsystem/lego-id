@@ -14,6 +14,9 @@ auth.json.tmp
 
 # Cached LDraw renders
 library/
+renders/
+.render_misses.json
+.render_misses.json.tmp
 
 # Scratch / test captures
 photos/

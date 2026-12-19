@@ -141,7 +141,7 @@ async function doSearch() {
     for (const h of r.hits) {
       const d = el('div', 'result');
       d.innerHTML =
-        `<img loading="lazy" src="https://cdn.rebrickable.com/media/parts/ldraw/${color || '0'}/${encodeURIComponent(h.part)}.png" onerror="this.style.opacity=.15">` +
+        `<img loading="eager" src="${esc(h.thumb)}" onerror="this.classList.add('noimg')">` +
         `<div class="pn">${esc(h.part)}</div>` +
         `<div class="nm" title="${esc(h.name)}">${esc(h.name)}</div>`;
       d.onclick = () => pick(h.part, h.name);
@@ -188,7 +188,7 @@ async function doSuggest() {
     for (const h of r.hits) {
       const d = el('div', 'result');
       d.innerHTML =
-        `<img src="${esc(h.thumb)}" onerror="this.style.opacity=.15">` +
+        `<img src="${esc(h.thumb)}" onerror="this.classList.add('noimg')">` +
         `<div class="pn">${esc(h.part)}</div>` +
         `<div class="nm" title="${esc(h.name)}">${esc(h.name)}</div>` +
         `<div class="pn">${h.score.toFixed(3)}</div>`;
@@ -210,6 +210,15 @@ async function pick(part, name) {
   box.hidden = false;
   box.innerHTML = `<h3>${esc(r.name)} <small style="color:var(--dim)">${esc(part)}</small></h3>`;
 
+  // Live preview of the part in the selected colour.  The render endpoint
+  // falls back to the part's default colour when the CDN has no render in
+  // the one picked, so the preview is always a real picture.
+  const preview = el('img', 'picked-preview');
+  preview.alt = r.name;
+  preview.src = `/render/${encodeURIComponent(part)}/auto.png`;
+  preview.onerror = () => { preview.classList.add('noimg'); };
+  box.appendChild(preview);
+
   const row = el('div', 'color-row');
   row.appendChild(el('span', 'color-name', `exists in ${r.colors.length} colours in ${r.in_sets.toLocaleString()} sets:`));
   let chosen = null;
@@ -218,6 +227,8 @@ async function pick(part, name) {
   function selectColor(cid) {
     chosen = cid;
     swatches.forEach(s => s.classList.toggle('sel', s.dataset.cid === cid));
+    preview.style.opacity = 1;
+    preview.src = `/render/${encodeURIComponent(part)}/${encodeURIComponent(cid || 'auto')}.png`;
   }
 
   for (const c of r.colors.slice(0, 40)) {
@@ -294,7 +305,7 @@ async function refreshPile() {
   for (const e of r.entries) {
     const chip = el('span', 'chip');
     chip.innerHTML =
-      `<img loading="lazy" src="https://cdn.rebrickable.com/media/parts/ldraw/${encodeURIComponent(e.color)}/${encodeURIComponent(e.part)}.png" onerror="this.style.opacity=.15">` +
+      `<img loading="eager" src="${esc(e.thumb)}" onerror="this.classList.add('noimg')">` +
       `<span title="${esc(e.name)}">${esc(e.name.slice(0, 22))} · ${esc(e.color_name)} ×${e.qty}</span>`;
     const x = el('button', '', '×');
     x.title = 'remove';

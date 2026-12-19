@@ -27,7 +27,7 @@ Endpoints:
 Run:
     python3 app.py --host 0.0.0.0 --port 8099
 """
-import argparse, json, os, sys, threading, time, re
+import argparse, json, os, sys, threading, time, re, urllib.parse, urllib.request
 from collections import defaultdict
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, unquote
@@ -42,6 +42,45 @@ import auth
 STATIC = os.path.join(HERE, "static")
 PILE_FILE = os.path.join(HERE, "pile.json")
 CAPTURES = os.path.join(HERE, "captures")
+
+# ---------------------------------------------------------------- render proxy
+# The browser never loads a thumbnail straight from Rebrickable's CDN: that
+# request is cross-origin, and a blocked/opaque fetch shows up as an empty
+# <img> with no error the page can see (it was silently returning
+# naturalWidth 0 for every result).  We fetch the render server-side, cache
+# it, and serve it from our own origin at /render/{part}/{colour}.png.
+RENDERS = os.path.join(HERE, "renders")
+_CDN_URL = "https://cdn.rebrickable.com/media/parts/ldraw/{color}/{part}.png"
+_UA = "Mozilla/5.0 (X11; Linux x86_64) BrickID/1.2"
+_render_lock = threading.Lock()
+_render_miss = set()          # part|colour combos known to 404 -- don't retry
+_MISS_FILE = os.path.join(HERE, ".render_misses.json")
+
+
+def _load_misses():
+    """Load remembered render misses.  A miss costs ~1.7 s of CDN round-trip,
+    so persisting it stops every restart paying for the same absences."""
+    try:
+        with open(_MISS_FILE, encoding="utf-8") as f:
+            _render_miss.update(json.load(f))
+    except Exception:
+        pass
+
+
+def _remember_miss(key):
+    """Persist a miss.  Called on every 404 -- cheap, small, bounded."""
+    try:
+        with _render_lock:
+            snapshot = sorted(_render_miss)
+        tmp = _MISS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(snapshot[-50000:], f)
+        os.replace(tmp, _MISS_FILE)
+    except Exception:
+        pass
+
+
+_load_misses()
 
 # ---------------------------------------------------------------- engine state
 # Loading index.pkl takes ~5s; do it once at startup, never per request.
@@ -168,11 +207,49 @@ def search_parts(q, color=None, limit=40):
         seen.add(pn)
         out.append({
             "part": pn, "name": nm,
-            "thumb": f"/api/thumb/{pn}/{color or ''}",
+            "thumb": render_url(pn, color or ""),
         })
         if len(out) >= limit:
             break
+    # Warm the render cache in the background, off the request thread: 48
+    # results would otherwise be 48 serial CDN round-trips through /render/.
+    # Inline it blocked the search response for ~27 s; fire-and-forget does not.
+    threading.Thread(target=_prefetch_renders,
+                     args=([(h["part"], color or "") for h in out],),
+                     daemon=True).start()
     return out
+
+
+def _prefetch_renders(pairs, workers=8):
+    """Fetch a batch of renders concurrently.  Best-effort: a missing render
+    is recorded and never retried, so this cannot stall or flood.
+
+    Everything is inside the guard -- an unguarded filter list here (calling
+    _pick_colour before the engine is warm) killed the thread silently and
+    cached nothing.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(pair):
+        try:
+            resolve_render(pair[0], pair[1])
+        except Exception:
+            pass
+
+    try:
+        todo = []
+        for pn, col in pairs:
+            if not pn:
+                continue
+            if os.path.exists(_render_path(pn, _pick_colour(pn, col))):
+                continue
+            todo.append((pn, col))
+        if not todo:
+            return
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            list(ex.map(one, todo))
+    except Exception:
+        pass
 
 
 def colors_for_part(pn):
@@ -189,21 +266,104 @@ def colors_for_part(pn):
     return res
 
 
-# ---------------------------------------------------------------- thumbnail proxy
-def thumb_part(pn, color=""):
-    """Thumbnail URL for a part.  Uses the LDraw render path confirmed working
-    at stage 0: cdn.rebrickable.com/media/parts/ldraw/{color}/{part}.png
-    Falls back to the part photo from inventory data if the user browsed one."""
-    if color:
-        return f"https://cdn.rebrickable.com/media/parts/ldraw/{color}/{pn}.png"
+# ---------------------------------------------------------------- render proxy
+def _render_path(pn, color):
+    """Cache path for one part render.  One file per part, coloured variants
+    kept separately so switching colour in the UI re-renders correctly."""
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", f"{pn}_{color}")
+    return os.path.join(RENDERS, safe + ".png")
+
+
+def _fetch_render(pn, color):
+    """Fetch one LDraw render from the CDN, server-side, and cache it.
+
+    Returns the cache path, or None if the CDN has no render for this
+    part+colour.  A miss is remembered so a page full of missing renders
+    does not hammer the CDN on every keystroke.
+    """
+    key = f"{pn}|{color}"
+    dst = _render_path(pn, color)
+    if os.path.exists(dst) and os.path.getsize(dst) > 500:
+        return dst
+    with _render_lock:
+        if key in _render_miss:
+            return None
+    os.makedirs(RENDERS, exist_ok=True)
+    try:
+        req = urllib.request.Request(_CDN_URL.format(color=color, part=pn),
+                                     headers={"User-Agent": _UA})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            blob = r.read()
+    except Exception:
+        with _render_lock:
+            _render_miss.add(key)
+        _remember_miss(key)
+        return None
+    if blob[:4] != b"\x89PNG":
+        with _render_lock:
+            _render_miss.add(key)
+        _remember_miss(key)
+        return None
+    tmp = dst + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(blob)
+    os.replace(tmp, dst)
+    return dst
+
+
+def render_url(pn, color=""):
+    """Same-origin URL for a part render.  Empty colour means "whatever colour
+    the part is pictured in" -- the server resolves that."""
+    return f"/render/{urllib.parse.quote(str(pn), safe='')}/{color or 'auto'}.png"
+
+
+def _pick_colour(pn, color):
+    """Colour to request for a render.
+
+    'auto' / '' -> a colour this part actually exists in (most common first),
+    so the render is the part's real geometry rather than an arbitrary tint.
+    An explicit colour id is used as given, but falls back to 'auto' when the
+    CDN has no render in it.
+    """
+    if color and color not in ("auto", "None", "null"):
+        return color
     d = engine()["data"]
-    # try a colour this part exists in
+    counts = defaultdict(int)
     for s, sp in d["set_parts"].items():
         for k in sp:
             p, cid = k.split("|", 1)
             if p == pn:
-                return f"https://cdn.rebrickable.com/media/parts/ldraw/{cid}/{pn}.png"
-    return f"https://cdn.rebrickable.com/media/parts/ldraw/0/{pn}.png"
+                counts[cid] += 1
+    if counts:
+        best = sorted(counts.items(), key=lambda t: -t[1])[0][0]
+        return best
+    return "0"
+
+
+def resolve_render(pn, color=""):
+    """The cache path for a part render, trying the requested colour then the
+    part's default.  None when the CDN has nothing for the part at all.
+
+    The fallback chain is capped: each CDN attempt costs ~1.7 s on a 404, so
+    the old six-colour chain was ~10 s per missing part.  Two tries is enough
+    -- the explicit colour a user picked, then the part's own default.
+    """
+    want = _pick_colour(pn, color)
+    got = _fetch_render(pn, want)
+    if got is None and want != "auto":
+        got = _fetch_render(pn, "auto")
+    return got
+
+
+# ---------------------------------------------------------------- thumbnail proxy
+def thumb_part(pn, color=""):
+    """Same-origin render URL for a part+colour.
+
+    Was an absolute cdn.rebrickable.com URL; that made every gallery image a
+    cross-origin request the page could not see fail.  Now it points at our
+    own /render/ endpoint, which fetches and caches the render server-side.
+    """
+    return render_url(pn, str(color) if color else "")
 
 
 # ---------------------------------------------------------------- peel
@@ -417,12 +577,33 @@ class Handler(BaseHTTPRequestHandler):
                 "colors": colors_for_part(pn),
             })
 
+        if p.startswith("/render/"):
+            # Same-origin thumbnail: the browser asks us, we fetch the LDraw
+            # render server-side and cache it.  Never 500 -- a missing render
+            # is a 404 the <img> onerror handler can show as a placeholder.
+            rest = p[len("/render/"):]
+            if not rest.endswith(".png"):
+                return self._json({"error": "no route"}, 404)
+            rest = rest[:-4]
+            pn, _, color = rest.partition("/")
+            pn = unquote(pn)
+            color = unquote(color)
+            if not pn or "/" in pn or "\\" in pn or pn in (".", ".."):
+                return self._json({"error": "no route"}, 404)
+            try:
+                path = resolve_render(pn, color)
+            except Exception:
+                path = None
+            if not path:
+                return self._json({"error": "no render"}, 404)
+            return self._file(path, "image/png")
+
         if p.startswith("/api/thumb/"):
             rest = p[len("/api/thumb/"):]
             bits = rest.split("/")
             pn = unquote(bits[0])
             color = unquote(bits[1]) if len(bits) > 1 else ""
-            return self._json({"url": thumb_part(pn, color)})
+            return self._json({"url": render_url(pn, color)})
 
         if p.startswith("/library/"):
             # Cached LDraw renders used by the recognition assist.  Whitelist
