@@ -46,6 +46,46 @@ async function refreshStatus() {
     `engine ${r.load_seconds}s`;
 }
 
+/* ------------------------------------------------------------------ settings */
+async function refreshSettings() {
+  const box = $('#settings');
+  if (!box) return;
+  let r;
+  try {
+    const resp = await fetch('/api/settings');
+    if (resp.status === 403 || resp.status === 401) { box.hidden = true; return; }
+    r = await resp.json();
+  } catch (e) { box.hidden = true; return; }
+  box.hidden = false;                       // admins only reach this point
+  const st = $('#key-state');
+  if (r.rebrickable_api_key_set) {
+    st.textContent = 'Key saved' +
+      (r.rebrickable_api_key_hint ? ` (${r.rebrickable_api_key_hint})` : '') +
+      ' — parts without a render or element photo will fall back to it.';
+  } else {
+    st.textContent = 'No key set — images come from keyless renders and element photos.';
+  }
+}
+
+async function saveKey() {
+  const inp = $('#rb-key');
+  const btn = $('#btn-save-key');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rebrickable_api_key: inp.value.trim() }),
+    }).then(r => r.json());
+    if (r.error) { $('#key-state').textContent = 'Could not save: ' + r.error; return; }
+    inp.value = '';
+    await refreshSettings();
+  } catch (e) {
+    $('#key-state').textContent = 'Save failed: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 /* ------------------------------------------------------------------ camera */
 function noCamera(message) {
   $('#cam-hint').textContent =
@@ -97,7 +137,9 @@ function capture() {
   $('#btn-retake').hidden = false;
   $('#suggest-row').hidden = false;
   $('#cam-hint').textContent =
-    'Photo captured. Now find the piece in the search box below.';
+    'Photo captured — matching it against the catalogue…';
+  // Detection runs automatically on capture: no second click required.
+  doSuggest();
 }
 
 function retake() {
@@ -105,6 +147,7 @@ function retake() {
   $('#video').hidden = false;
   $('#btn-snap').disabled = false;
   $('#btn-retake').hidden = true;
+  $('#suggest').innerHTML = '';
   $('#cam-hint').textContent = 'Hold one piece in the frame, then Capture.';
 }
 
@@ -118,7 +161,14 @@ function onUpload(e) {
   $('#btn-retake').hidden = false;
   $('#suggest-row').hidden = false;
   $('#cam-hint').textContent =
-    'Photo loaded. Now find the piece in the search box below.';
+    'Photo loaded — matching it against the catalogue…';
+  // Upload runs the same automatic detection as capture.
+  let fired = false;
+  const run = () => { if (!fired) { fired = true; doSuggest(); } };
+  shot.onload = run;
+  // A cached blob: URL can be already-complete, in which case onload may not
+  // fire -- kick it once explicitly.
+  if (shot.complete) setTimeout(run, 0);
 }
 
 /* ------------------------------------------------------------------ search */
@@ -437,7 +487,10 @@ function wire() {
   $('#btn-undo').onclick = undo;
   $('#btn-clear').onclick = clearPile;
   $('#btn-peel').onclick = refreshPeel;
+  const sk = $('#btn-save-key');
+  if (sk) sk.onclick = saveKey;
   refreshStatus();
+  refreshSettings();
   refreshMe();
   refreshPile();
   refreshPeel();

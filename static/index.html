@@ -47,7 +47,7 @@
     </div>
 
     <div id="suggest-row" class="suggest-row" hidden>
-      <button id="btn-suggest" class="primary">Suggest from photo</button>
+      <button id="btn-suggest" class="primary">Run detection again</button>
       <span class="hint" id="suggest-hint">
         Compares the photo against the catalogue by shape and colour. Suggestions
         only — check the thumbnails and tap the right one.
@@ -80,6 +80,24 @@
 
     <div id="candidates" class="candidates"></div>
     <div id="unexplained" class="unexplained"></div>
+
+    <details id="settings" class="settings" hidden>
+      <summary>Settings</summary>
+      <label class="setting-row">
+        <span>Rebrickable API key <small>(optional)</small></span>
+        <input id="rb-key" type="password" autocomplete="off"
+               placeholder="leave blank to use keyless images only">
+      </label>
+      <div class="setting-row">
+        <button id="btn-save-key">Save key</button>
+        <span class="hint" id="key-state">Images work without a key.</span>
+      </div>
+      <p class="hint">
+        Images come from Rebrickable's free LDraw renders and element photos,
+        which need no key. A key adds one extra fallback for parts that have
+        neither — the API's own part image.
+      </p>
+    </details>
   </section>
 </main>
 

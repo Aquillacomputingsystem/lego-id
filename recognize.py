@@ -42,8 +42,10 @@ _CDN = "https://cdn.rebrickable.com/media/parts/ldraw/{color}/{part}.png"
 # ---------------------------------------------------------------- lazy globals
 _model = None
 _preprocess = None
+torch = None                   # set by _imports(); declared so the name exists
 _model_lock = threading.Lock()
 _emb = {}                      # part_num -> tensor
+_probe_failed = set()          # (part, colour) probes that yielded no render
 _emb_dirty = False
 
 
@@ -55,7 +57,11 @@ def _load_model():
     with _model_lock:
         if _model is not None:
             return _model
-        import open_clip
+        try:
+            import open_clip
+        except ImportError:
+            _imports()
+            import open_clip
         model, _, pre = open_clip.create_model_and_transforms(
             "ViT-B-32", pretrained="laion2b_s34b_b79k", device="cpu")
         model.eval()
@@ -64,9 +70,32 @@ def _load_model():
 
 
 def _imports():
+    """Import torch, falling back to the user site-packages.
+
+    The app is routinely launched from a venv (or any interpreter) that does
+    not see ~/.local/lib/python3.X/site-packages, where torch/open_clip were
+    installed.  That is better than a bare ModuleNotFoundError: the failure
+    showed up as "clip unavailable" in the UI with no hint.  Load the user
+    site on demand and retry once.
+    """
     global torch
-    import torch as _t
+    if torch is not None:
+        return torch
+    try:
+        import torch as _t
+    except ImportError:
+        import site, sys
+        for d in (site.getusersitepackages(),):
+            if d and d not in sys.path and os.path.isdir(d):
+                sys.path.append(d)
+        try:
+            import torch as _t
+        except ImportError as e:
+            raise ImportError(
+                "torch is not installed for %s -- recognition needs "
+                "torch and open_clip (see Dockerfile)" % sys.executable) from e
     torch = _t
+    return torch
 
 
 # ---------------------------------------------------------------- data helpers
@@ -124,7 +153,70 @@ def _fetch_render(part, colours):
                 return dst
         except Exception:
             continue
+    _mark_probe_failed(part, colours)
     return None
+
+
+def _is_known_missing(pn, colours):
+    """True when every colour in `colours` was already tried and failed.
+
+    Keeps recognise() from re-probing the same unrenderable parts on every
+    call -- most of the tail of the catalogue has no LDraw render, and each
+    probe costs a CDN round-trip.
+    """
+    global _probe_failed
+    try:
+        for c in colours or ["0"]:
+            if (pn, str(c)) not in _probe_failed:
+                return False
+        return bool(colours)
+    except Exception:
+        return False
+
+
+def _mark_probe_failed(pn, colours):
+    global _probe_failed
+    try:
+        for c in colours or ["0"]:
+            _probe_failed.add((pn, str(c)))
+    except Exception:
+        pass
+
+
+def _load_emb_cache():
+    """Restore part -> embedding tensor from disk (one-time, ~tiny)."""
+    global _emb
+    if _emb:
+        return
+    try:
+        import pickle
+        if os.path.exists(EMB_CACHE):
+            with open(EMB_CACHE, "rb") as f:
+                got = pickle.load(f)
+            if isinstance(got, dict) and got:
+                _emb = got
+    except Exception:
+        _emb = {}
+
+
+def _save_emb_cache():
+    """Persist embeddings so the next call does not re-embed the catalogue.
+
+    Without this every /api/recognise call re-embedded the whole pool at
+    ~30 s a time; the cache is the difference between usable and not.
+    """
+    global _emb_dirty
+    if not _emb_dirty:
+        return
+    try:
+        import pickle
+        tmp = EMB_CACHE + ".tmp"
+        with open(tmp, "wb") as f:
+            pickle.dump(_emb, f)
+        os.replace(tmp, EMB_CACHE)
+        _emb_dirty = False
+    except Exception:
+        pass
 
 
 def _embed_image(path):
@@ -162,6 +254,7 @@ def recognise(photo_path, data, colour=None, limit=6, pool_max=1200):
     looks.  `pool_max` bounds how many renders we are willing to fetch for
     this one call; the cache makes subsequent calls on the same colour cheap.
     """
+    global _emb_dirty
     if not os.path.exists(photo_path):
         return {"hits": [], "error": "photo not found"}
     try:
@@ -171,6 +264,7 @@ def recognise(photo_path, data, colour=None, limit=6, pool_max=1200):
 
     allowed = _colour_parts(data, colour)
     cbp = _colours_by_part(data)
+    _load_emb_cache()
 
     # Candidate pool: parts we already have a render for, or can fetch cheaply.
     # When a colour is chosen the pool is that colour's parts, which is the
@@ -182,14 +276,24 @@ def recognise(photo_path, data, colour=None, limit=6, pool_max=1200):
 
     # Prefer already-cached renders; if the cache is too thin, fetch a slice.
     cached = [p for p in pool if os.path.exists(os.path.join(LIBRARY, f"{p}.png"))]
-    if len(cached) < min(pool_max, len(pool)):
+    # Only top up when the cache is genuinely thin.  The old test compared
+    # against pool_max (1200), so once the library had 1094 renders every
+    # call still spent ~30 s fetching 106 more, most of them 404s, and the
+    # next call repeated the exercise.  Treat "thin" as a fraction of the
+    # goal instead, and never retry a part already known to be unavailable.
+    thin = len(cached) < max(200, int(pool_max * 0.9))
+    if thin:
         have = set(cached)
         need = [p for p in pool if p not in have]
-        # Fetch until the candidate space is big enough to be useful.  A
-        # one-colour pool (e.g. 737 red parts) can be covered completely;
-        # the un-filtered 65k pool cannot, so it stops at pool_max and says so.
-        for p in need[:pool_max - len(cached)]:
+        budget = max(0, pool_max - len(cached))
+        fetched = 0
+        for p in need:
+            if fetched >= budget:
+                break
+            if _is_known_missing(p, cbp.get(p, ["0"])[:4]):
+                continue
             _fetch_render(p, cbp.get(p, ["0"])[:4])
+            fetched += 1
         cached = [p for p in pool if os.path.exists(os.path.join(LIBRARY, f"{p}.png"))]
 
     if not cached:
@@ -205,8 +309,12 @@ def recognise(photo_path, data, colour=None, limit=6, pool_max=1200):
             except Exception:
                 continue
             _emb[p] = v
+            _emb_dirty = True
         vecs.append(v)
         names.append(p)
+
+    if _emb_dirty:
+        _save_emb_cache()
 
     if not vecs:
         return {"hits": [], "error": "no usable renders"}

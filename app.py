@@ -51,7 +51,144 @@ CAPTURES = os.path.join(HERE, "captures")
 # it, and serve it from our own origin at /render/{part}/{colour}.png.
 RENDERS = os.path.join(HERE, "renders")
 _CDN_URL = "https://cdn.rebrickable.com/media/parts/ldraw/{color}/{part}.png"
+_ELEMENT_URL = "https://cdn.rebrickable.com/media/parts/elements/{element}.jpg"
 _UA = "Mozilla/5.0 (X11; Linux x86_64) BrickID/1.2"
+
+# ------------------------------------------------------------ rebrickable key
+# Optional.  Images are keyless (LDraw renders, element photos); a key buys one
+# more fallback -- the part's `part_img_url` from the Rebrickable API -- for
+# the handful of parts with no render and no element photo.  Stored in
+# settings.json on the server, never in the page source.
+SETTINGS_FILE = os.path.join(HERE, "settings.json")
+_settings_lock = threading.Lock()
+_RB_API = "https://rebrickable.com/api/v3/lego/parts/{part}/"
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_settings(d):
+    with _settings_lock:
+        tmp = SETTINGS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=2)
+        os.replace(tmp, SETTINGS_FILE)
+
+
+def rebrickable_key():
+    """The operator-supplied Rebrickable API key, or '' when unset."""
+    k = str(load_settings().get("rebrickable_api_key") or "").strip()
+    return k
+
+
+def _fetch_api_image(pn, color, dst):
+    """Last-resort fallback: ask the Rebrickable API for the part's image URL.
+
+    Only runs when a key is configured.  Returns the cache path or None.
+    """
+    key = rebrickable_key()
+    if not key:
+        return None
+    try:
+        req = urllib.request.Request(
+            _RB_API.format(part=urllib.parse.quote(str(pn), safe="")),
+            headers={"Authorization": f"key {key}", "User-Agent": _UA})
+        with urllib.request.urlopen(req, timeout=6) as r:
+            info = json.loads(r.read().decode("utf-8", "replace"))
+        url = (info.get("part_img_url") or "").strip()
+        if not url:
+            return None
+        if url.startswith("//"):
+            url = "https:" + url
+        img = urllib.request.Request(url, headers={"User-Agent": _UA})
+        with urllib.request.urlopen(img, timeout=6) as r:
+            blob = r.read()
+    except Exception:
+        return None
+    if not (blob.startswith(b"\x89PNG") or blob.startswith(b"\xff\xd8")):
+        return None
+    os.makedirs(RENDERS, exist_ok=True)
+    tmp = dst + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(blob)
+    os.replace(tmp, dst)
+    return dst
+
+
+# ------------------------------------------------------- element photo fallback
+# A great many parts -- most DUPLO, most printed variants -- have NO LDraw
+# render on the Rebrickable CDN in any colour, so the LDraw path alone leaves
+# a gallery of blank tiles.  They do have element photos, which are keyless:
+#     https://cdn.rebrickable.com/media/parts/elements/<element_id>.jpg
+# The element id comes from the catalogue CSV we already ship.  Prefer the
+# requested colour's element, else any element for the part.
+_elements = None
+_elements_lock = threading.Lock()
+
+
+def _element_index():
+    """part_num -> [(colour_id, element_id)] from data/elements.csv."""
+    global _elements
+    if _elements is not None:
+        return _elements
+    with _elements_lock:
+        if _elements is not None:
+            return _elements
+        idx = defaultdict(list)
+        path = os.path.join(HERE, "data", "elements.csv")
+        try:
+            import csv
+            with open(path, newline="", encoding="utf-8") as f:
+                for row in csv.DictReader(f):
+                    pn = (row.get("part_num") or "").strip()
+                    el = (row.get("element_id") or "").strip()
+                    ci = (row.get("color_id") or "").strip()
+                    if pn and el:
+                        idx[pn].append((ci, el))
+        except Exception:
+            pass
+        _elements = idx
+        return idx
+
+
+def _element_id(pn, color):
+    """Element id for part+colour, preferring an exact colour match."""
+    cands = _element_index().get(pn) or []
+    if not cands:
+        return None
+    if color and color not in ("auto", "None", "null"):
+        for ci, el in cands:
+            if ci == str(color):
+                return el
+    return cands[0][1]
+
+
+def _fetch_element_photo(pn, color, dst):
+    """Fall back to the CDN element photo (JPEG) when no LDraw render exists."""
+    el = _element_id(pn, color)
+    if not el:
+        return None
+    try:
+        req = urllib.request.Request(_ELEMENT_URL.format(element=el),
+                                     headers={"User-Agent": _UA})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            blob = r.read()
+    except Exception:
+        return None
+    if not blob.startswith(b"\xff\xd8"):
+        return None
+    os.makedirs(RENDERS, exist_ok=True)
+    tmp = dst + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(blob)
+    os.replace(tmp, dst)
+    return dst
 _render_lock = threading.Lock()
 _render_miss = set()          # part|colour combos known to 404 -- don't retry
 _MISS_FILE = os.path.join(HERE, ".render_misses.json")
@@ -295,11 +432,27 @@ def _fetch_render(pn, color):
         with urllib.request.urlopen(req, timeout=5) as r:
             blob = r.read()
     except Exception:
+        # No LDraw render in this colour.  Many parts (most DUPLO, most
+        # prints) have none in ANY colour, but do have an element photo.
+        got = _fetch_element_photo(pn, color, dst)
+        if got:
+            return got
+        # Last resort, only if a Rebrickable API key is configured: the
+        # part's own image URL from the API.
+        got = _fetch_api_image(pn, color, dst)
+        if got:
+            return got
         with _render_lock:
             _render_miss.add(key)
         _remember_miss(key)
         return None
     if blob[:4] != b"\x89PNG":
+        got = _fetch_element_photo(pn, color, dst)
+        if got:
+            return got
+        got = _fetch_api_image(pn, color, dst)
+        if got:
+            return got
         with _render_lock:
             _render_miss.add(key)
         _remember_miss(key)
@@ -596,7 +749,15 @@ class Handler(BaseHTTPRequestHandler):
                 path = None
             if not path:
                 return self._json({"error": "no render"}, 404)
-            return self._file(path, "image/png")
+            # The cache holds LDraw PNGs and (as a fallback) element JPEGs.
+            ctype = "image/png"
+            try:
+                with open(path, "rb") as fh:
+                    if fh.read(2) == b"\xff\xd8":
+                        ctype = "image/jpeg"
+            except Exception:
+                pass
+            return self._file(path, ctype)
 
         if p.startswith("/api/thumb/"):
             rest = p[len("/api/thumb/"):]
@@ -630,6 +791,16 @@ class Handler(BaseHTTPRequestHandler):
             if u2.get("role") == "admin":
                 out["users"] = auth.list_users(auth.load())
             return self._json(out)
+
+        if p == "/api/settings":
+            if self._user().get("role") != "admin":
+                return self._json({"error": "admin only"}, 403)
+            s = load_settings()
+            key = str(s.get("rebrickable_api_key") or "")
+            return self._json({
+                "rebrickable_api_key_set": bool(key),
+                "rebrickable_api_key_hint": (key[:4] + "…" + key[-4:]) if len(key) > 8 else "",
+            })
 
         if p == "/api/pile":
             pile = load_pile()
@@ -734,6 +905,27 @@ class Handler(BaseHTTPRequestHandler):
             if err:
                 return self._json({"error": err}, 400)
             return self._json({"ok": True, "user": new_user})
+
+        if p == "/api/settings":
+            # Admin only.  The Rebrickable API key is optional -- images work
+            # without it; with it, a part that has neither an LDraw render nor
+            # an element photo can fall back to the API's part_img_url.
+            if user.get("role") != "admin":
+                return self._json({"error": "admin only"}, 403)
+            s = load_settings()
+            if "rebrickable_api_key" in body:
+                k = str(body.get("rebrickable_api_key") or "").strip()
+                if k:
+                    s["rebrickable_api_key"] = k
+                else:
+                    s.pop("rebrickable_api_key", None)
+                save_settings(s)
+            key = str(s.get("rebrickable_api_key") or "")
+            return self._json({
+                "ok": True,
+                "rebrickable_api_key_set": bool(key),
+                "rebrickable_api_key_hint": (key[:4] + "…" + key[-4:]) if len(key) > 8 else "",
+            })
 
         if p == "/api/recognise":
             # Accepts the captured photo as a data URL.  Saves it to the

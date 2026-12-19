@@ -24,3 +24,9 @@ refs/
 *.png
 *.jpg
 __pycache__/
+
+# Local settings -- may hold a Rebrickable API key. NEVER commit.
+settings.json
+settings.json.tmp
+clip_embeddings.pkl
+clip_embeddings.pkl.tmp
