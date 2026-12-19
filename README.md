@@ -129,10 +129,17 @@ Until then the **Upload** button is the supported path: it takes a phone photo
 (`capture="environment"`) or a file and works over plain HTTP.
 
 The compose file mounts `/mnt/user/appdata/lego-id` at `/app` — that volume holds
-`data/` (CSVs), `index.pkl`, `pile.json` and the `library/` render cache, so your
-pile survives image updates. The code stays in the image; on first start the
-entrypoint seeds the app files from `/app/code` into the volume. Change the host
-port with `HOST_PORT=8100 docker compose up -d`.
+only persistent state: `data/` (CSVs), `index.pkl`, `pile.json`, `auth.json` and
+the `library/` render cache, so your pile survives image updates.
+
+The application code is baked into the image at `/opt/brickid/code`, deliberately
+**outside** `/app`. A bind mount replaces the whole target directory, so code kept
+under `/app` disappears the moment a volume is attached — that was a real failure
+(entrypoint dying with `cp: cannot stat '/app/code/app.py'`). The entrypoint copies
+the code from `/opt/brickid/code` into `/app` on every start, so a new image takes
+effect without touching `auth.json` or `pile.json`.
+
+Change the host port with `HOST_PORT=8100 docker compose up -d`.
 
 The package is private by default, so the Unraid box needs a pull token:
 
@@ -225,7 +232,7 @@ index.pkl        prebuilt index, ~1.8 s to load into the app
 data/            Rebrickable free CSVs — 148 MB
 refs/            LDraw part renders used for probes
 photos/          test photos used for the recognition experiments
-Dockerfile       image: python:3.12-slim, stdlib only, code in /app/code
+Dockerfile       image: python:3.12-slim, stdlib only, code at /opt/brickid/code
 docker-compose.yml  Unraid service: /mnt/user/appdata/lego-id -> /app,
                     image ghcr.io/aquillacomputingsystem/lego-id:latest
 .github/workflows/docker-publish.yml  builds+pushes image to GHCR on push
