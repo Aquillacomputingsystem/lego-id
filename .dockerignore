@@ -1,0 +1,19 @@
+# Local state — the container builds its own on first start
+data/
+index.pkl
+pile.json
+server.log
+library/
+photos/
+refs/
+
+# VCS / editor
+.git/
+.gitignore
+__pycache__/
+*.pyc
+*.png
+*.jpg
+
+# Docs supplied at runtime via the volume
+README.md
