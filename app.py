@@ -169,6 +169,148 @@ def _element_id(pn, color):
     return cands[0][1]
 
 
+_element_rev = None          # element_id -> (part_num, colour_id)
+_element_rev_lock = threading.Lock()
+
+
+def _element_reverse():
+    """element_id -> (part_num, colour_id).
+
+    The number moulded/printed on a bag or instruction inventory is the
+    ELEMENT number, not the design number, so it is the one a user is most
+    likely to type.  It is not a part number and never matches part_names."""
+    global _element_rev
+    if _element_rev is not None:
+        return _element_rev
+    with _element_rev_lock:
+        if _element_rev is not None:
+            return _element_rev
+        rev = {}
+        path = os.path.join(HERE, "data", "elements.csv")
+        try:
+            import csv
+            with open(path, newline="", encoding="utf-8") as f:
+                for row in csv.DictReader(f):
+                    pn = (row.get("part_num") or "").strip()
+                    el = (row.get("element_id") or "").strip()
+                    ci = (row.get("color_id") or "").strip()
+                    if pn and el and el not in rev:
+                        rev[el] = (pn, ci)
+        except Exception:
+            pass
+        _element_rev = rev
+        return rev
+
+
+_minifigs = None             # fig_num -> {"name", "sets": {set_num: qty}}
+_minifigs_lock = threading.Lock()
+
+
+def _minifig_index():
+    """fig_num -> name + the sets that ship it (from inventory_minifigs.csv).
+
+    Minifigs live outside parts.csv (their own fig- prefix) so they can never
+    appear in part_names.  Their image is a plain catalogue photo, not an
+    LDraw render, so the thumb points straight at the catalogue CDN."""
+    global _minifigs
+    if _minifigs is not None:
+        return _minifigs
+    with _minifigs_lock:
+        if _minifigs is not None:
+            return _minifigs
+        idx = {}
+        try:
+            import csv
+            with open(os.path.join(HERE, "data", "minifigs.csv"),
+                      newline="", encoding="utf-8-sig") as f:
+                for row in csv.DictReader(f):
+                    fn = (row.get("fig_num") or "").strip()
+                    if fn:
+                        idx[fn] = {"name": (row.get("name") or "").strip(),
+                                   "img": (row.get("img_url") or "").strip(),
+                                   "sets": {}}
+            inv_to_set = {}
+            with open(os.path.join(HERE, "data", "inventories.csv"),
+                      newline="", encoding="utf-8-sig") as f:
+                for row in csv.DictReader(f):
+                    s = (row.get("set_num") or "").strip()
+                    if s and s.startswith("fig-"):
+                        continue
+                    iv = row.get("id")
+                    if iv and s and iv not in inv_to_set:
+                        inv_to_set[iv] = s
+            with open(os.path.join(HERE, "data", "inventory_minifigs.csv"),
+                      newline="", encoding="utf-8-sig") as f:
+                for row in csv.DictReader(f):
+                    fn = (row.get("fig_num") or "").strip()
+                    s = inv_to_set.get(row.get("inventory_id"))
+                    if not fn or not s:
+                        continue
+                    m = idx.get(fn)
+                    if m is None:
+                        continue
+                    try:
+                        qty = int(row.get("quantity") or 1)
+                    except ValueError:
+                        qty = 1
+                    m["sets"][s] = m["sets"].get(s, 0) + qty
+        except Exception:
+            pass
+        _minifigs = idx
+        return idx
+
+
+def search_minifigs(q, limit=40):
+    """Search minifigs by number (fig-000123 or 000123) and by name."""
+    idx = _minifig_index()
+    term = _norm(q or "")
+    if not term:
+        return []
+    out = []
+    exact = []
+    for fn, m in idx.items():
+        short = fn[4:] if fn.startswith("fig-") else fn
+        nl = _norm_name(m["name"])
+        if term == fn.lower() or term == short.lower():
+            exact.append((fn, m))
+        elif term.isdigit():
+            # A bare number is a number lookup.  Substring matching here turns
+            # '3001' into fig-003001; only exact fig numbers count.
+            continue
+        elif term in nl or term in fn.lower():
+            score = 0 if nl.startswith(term) else 1
+            out.append((score, len(nl), fn, m))
+    out.sort(key=lambda t: (t[0], t[1], t[2]))
+    hits = exact + [(fn, m) for _, _, fn, m in out]
+    res = []
+    for fn, m in hits[:limit]:
+        res.append({
+            "part": fn, "name": m["name"], "kind": "minifig",
+            "sets": len(m["sets"]),
+            "thumb": render_url(fn, "fig"),
+        })
+    return res
+
+
+def _fetch_cdn_image(url, dst):
+    """Fetch an arbitrary catalogue image (a minifig photo, say) and cache it,
+    so the browser only ever talks to our own origin."""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": _UA})
+        with urllib.request.urlopen(req, timeout=6) as r:
+            blob = r.read()
+    except Exception:
+        return None
+    if not (blob.startswith(b"\xff\xd8") or blob.startswith(b"\x89PNG")):
+        return None
+    os.makedirs(RENDERS, exist_ok=True)
+    tmp = dst + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(blob)
+    os.replace(tmp, dst)
+    return dst
+
+
 def _fetch_element_photo(pn, color, dst):
     """Fall back to the CDN element photo (JPEG) when no LDraw render exists."""
     el = _element_id(pn, color)
@@ -293,15 +435,41 @@ def _norm_name(nm):
 
 
 def search_parts(q, color=None, limit=40):
-    """Search parts by number and/or name.  Colour filters to parts that
-    actually exist in that colour (per the set inventory data)."""
+    """Search parts by number, element number, minifig, and/or name.
+    Colour filters to parts that actually exist in that colour (per the
+    set inventory data)."""
     d = engine()["data"]
     pnames = d["part_names"]
     q = _norm(q or "")
-    # an exact part number wins immediately
+
+    # An element number (the number printed on a bag / instruction parts
+    # list) maps to exactly one part + colour.  Resolve it and surface that
+    # part first, plus force the colour so the picker opens on the right one.
+    el_hits = []
+    if q and q not in pnames:
+        el = _element_reverse().get(q)
+        if el:
+            epn, ecol = el
+            if epn in pnames:
+                el_hits.append({"part": epn, "name": pnames[epn],
+                                "element": q, "color": ecol,
+                                "thumb": render_url(epn, ecol or color or "")})
+
+    # An exact part number wins immediately
     hits = []
     if q and q in pnames:
         hits.append(q)
+
+    # Minifigs (fig- prefix, not in parts.csv).  Suppressed when the query is
+    # already an exact part number -- otherwise '3001' is swamped by fig-003001
+    # and fig-013001, whose numbers merely contain it.
+    mf_hits = [] if (q in pnames) else search_minifigs(
+        q, limit=min(limit, 20))
+
+    # Reserve room for the leading kinds before the part loop fills the page:
+    # at limit 48 the parts alone used every slot and the minifigs vanished.
+    reserve = len(el_hits) + min(len(mf_hits), max(1, limit // 4))
+    part_budget = max(1, limit - reserve)
 
     terms = [t for t in re.split(r"[\s,]+", q) if t]
     cand = []
@@ -346,15 +514,32 @@ def search_parts(q, color=None, limit=40):
             "part": pn, "name": nm,
             "thumb": render_url(pn, color or ""),
         })
-        if len(out) >= limit:
+        if len(out) >= part_budget:
             break
+    # Element-number and minifig hits lead the list; part hits follow.
+    # `out` is capped at `limit`, so reserve room for the leading kinds.
+    lead = []
+    for h in el_hits:
+        if h["part"] not in seen:
+            seen.add(h["part"])
+            lead.append(h)
+    for h in mf_hits:
+        if len(lead) + len(out) >= limit:
+            break
+        lead.append(h)
+    if len(lead) >= limit:
+        lead = lead[:limit]
+        out = []
+    else:
+        out = out[:limit - len(lead)]
     # Warm the render cache in the background, off the request thread: 48
     # results would otherwise be 48 serial CDN round-trips through /render/.
     # Inline it blocked the search response for ~27 s; fire-and-forget does not.
     threading.Thread(target=_prefetch_renders,
-                     args=([(h["part"], color or "") for h in out],),
+                     args=([(h["part"], h.get("color") or color or "")
+                            for h in out + el_hits],),
                      daemon=True).start()
-    return out
+    return lead + out
 
 
 def _prefetch_renders(pairs, workers=8):
@@ -501,6 +686,16 @@ def resolve_render(pn, color=""):
     the old six-colour chain was ~10 s per missing part.  Two tries is enough
     -- the explicit colour a user picked, then the part's own default.
     """
+    # Minifigs have a catalogue photo, not an LDraw render.  Route them to
+    # their own image so /render/ works for both kinds of hit.
+    if pn.startswith("fig-"):
+        dst = _render_path(pn, "fig")
+        if os.path.exists(dst) and os.path.getsize(dst) > 500:
+            return dst
+        m = _minifig_index().get(pn)
+        if m and m.get("img"):
+            return _fetch_cdn_image(m["img"], dst)
+        return None
     want = _pick_colour(pn, color)
     got = _fetch_render(pn, want)
     if got is None and want != "auto":
@@ -721,6 +916,16 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith("/api/parts/"):
             pn = unquote(p[len("/api/parts/"):])
             d = engine()["data"]
+            if pn.startswith("fig-"):
+                m = _minifig_index().get(pn)
+                if not m:
+                    return self._json({"error": "unknown minifig"}, 404)
+                return self._json({
+                    "part": pn, "name": m["name"], "kind": "minifig",
+                    "in_sets": len(m["sets"]),
+                    "sets": sorted(m["sets"])[:60],
+                    "colors": [],
+                })
             if pn not in d["part_names"]:
                 return self._json({"error": "unknown part"}, 404)
             return self._json({
@@ -810,7 +1015,8 @@ class Handler(BaseHTTPRequestHandler):
                 out.append({
                     "part": e["part"], "color": e["color"], "qty": e.get("qty", 1),
                     "name": e.get("name") or d["part_names"].get(e["part"], "?"),
-                    "color_name": d["colors"].get(str(e["color"]), e["color"]),
+                    "color_name": ("minifigure" if str(e["color"]) == "fig"
+                                   else d["colors"].get(str(e["color"]), e["color"])),
                     "thumb": thumb_part(e["part"], str(e["color"])),
                     "in_sets": d["part_set_count"].get(f"{e['part']}|{e['color']}", 0),
                 })
@@ -960,9 +1166,16 @@ class Handler(BaseHTTPRequestHandler):
             if not part:
                 return self._json({"error": "part required"}, 400)
             d = engine()["data"]
-            if part not in d["part_names"]:
+            if part.startswith("fig-"):
+                m = _minifig_index().get(part)
+                if not m:
+                    return self._json({"error": f"unknown minifig {part}"}, 400)
+                name = m["name"]
+                color = "fig"
+            elif part not in d["part_names"]:
                 return self._json({"error": f"unknown part {part}"}, 400)
-            name = d["part_names"][part]
+            else:
+                name = d["part_names"][part]
             with _pile_lock:
                 pile = load_pile()
                 hit = None

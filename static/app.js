@@ -190,11 +190,15 @@ async function doSearch() {
     results.innerHTML = '';
     for (const h of r.hits) {
       const d = el('div', 'result');
+      if (h.kind === 'minifig') d.classList.add('minifig');
+      // an element search knows the colour: show it on the tile
+      const sub = h.element
+        ? `<div class="pn el">element ${esc(h.element)}</div>` : '';
       d.innerHTML =
         `<img loading="eager" src="${esc(h.thumb)}" onerror="this.classList.add('noimg')">` +
         `<div class="pn">${esc(h.part)}</div>` +
-        `<div class="nm" title="${esc(h.name)}">${esc(h.name)}</div>`;
-      d.onclick = () => pick(h.part, h.name);
+        `<div class="nm" title="${esc(h.name)}">${esc(h.name)}</div>` + sub;
+      d.onclick = () => pick(h.part, h.name, h.color);
       results.appendChild(d);
     }
   } catch (e) {
@@ -253,12 +257,43 @@ async function doSuggest() {
 }
 
 /* ------------------------------------------------------------------ pick + confirm */
-async function pick(part, name) {
+async function pick(part, name, preferColor) {
   picked = { part, name };
   const r = await fetch(`/api/parts/${encodeURIComponent(part)}`).then(r => r.json());
   const box = $('#picked');
   box.hidden = false;
   box.innerHTML = `<h3>${esc(r.name)} <small style="color:var(--dim)">${esc(part)}</small></h3>`;
+
+  // Minifigs are not parts: no colours, no LDraw render, and the number is a
+  // catalogue figure number.  They still join the pile (colour = "").
+  if (r.kind === 'minifig') {
+    const preview = el('img', 'picked-preview');
+    preview.alt = r.name;
+    preview.src = `/render/${encodeURIComponent(part)}/fig.png`;
+    preview.onerror = () => { preview.classList.add('noimg'); };
+    box.appendChild(preview);
+    box.appendChild(el('div', 'color-row',
+      el('span', 'color-name',
+        `minifigure — appears in ${r.in_sets.toLocaleString()} sets`)));
+    const qtyRow = el('div', 'qty-row');
+    const qty = el('input');
+    qty.type = 'number'; qty.value = 1; qty.min = 1;
+    const add = el('button', 'primary', 'Add to pile');
+    add.onclick = async () => {
+      add.disabled = true;
+      await fetch('/api/confirm', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ part, color: '', qty: Number(qty.value) || 1 }),
+      });
+      box.hidden = true;
+      picked = null;
+      await refreshPile();
+      await refreshPeel();
+    };
+    qtyRow.appendChild(qty); qtyRow.appendChild(add);
+    box.appendChild(qtyRow);
+    return;
+  }
 
   // Live preview of the part in the selected colour.  The render endpoint
   // falls back to the part's default colour when the CDN has no render in
@@ -296,7 +331,14 @@ async function pick(part, name) {
   sel.onchange = () => selectColor(sel.value);
   row.appendChild(sel);
 
-  if (r.colors.length) selectColor(String(r.colors[0].color));
+  if (r.colors.length) {
+    // An element lookup names the exact colour -- open on it, not the most
+    // common one for the part.
+    const pre = preferColor && r.colors.some(c => String(c.color) === String(preferColor));
+    selectColor(String(pre ? preferColor : r.colors[0].color));
+  } else if (preferColor) {
+    selectColor(String(preferColor));
+  }
 
   const qtyRow = el('div', 'qty-row');
   const qty = el('input');

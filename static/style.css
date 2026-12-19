@@ -88,6 +88,9 @@ input[type="search"] { flex: 1; min-width: 0; }
 .result .nm { font-size: 10.5px; color: var(--dim); margin-top: 4px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .result .pn { font-size: 10px; color: var(--accent); }
+/* element-number lookup and minifig tiles */
+.result .pn.el { color: var(--dim); font-size: 9.5px; }
+.result.minifig .pn { color: #9ecbff; }
 
 /* suggestions from a photo */
 .suggest-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
