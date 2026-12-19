@@ -46,6 +46,7 @@ cp "$CODE/app.py"  "$STATE/app.py"
 cp "$CODE/auth.py" "$STATE/auth.py"
 cp "$CODE/match.py" "$STATE/match.py"
 cp "$CODE/peel.py" "$STATE/peel.py"
+cp "$CODE/recognize.py" "$STATE/recognize.py"
 cp "$CODE/setup.sh" "$STATE/setup.sh"
 chmod +x "$STATE/setup.sh"
 rm -rf "$STATE/static"
@@ -62,6 +63,11 @@ cd "$STATE"
 
 # Drop privileges before running the server. setpriv is in util-linux, which is
 # part of python:3.12-slim; fall back to su if it is ever missing.
+# Keep the CLIP weights (578 MB) on the volume: the container's own home is
+# ephemeral and would re-download on every recreate.
+export HF_HOME="$STATE/.cache/huggingface"
+mkdir -p "$HF_HOME"
+
 RUN_AS="python3 $STATE/app.py --host 0.0.0.0 --port 8099"
 if [ "$(id -u)" = "0" ]; then
     if command -v setpriv >/dev/null 2>&1; then

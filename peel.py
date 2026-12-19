@@ -116,9 +116,13 @@ def peel(pile, data, idf, rev, rev_pn, n_sets=10, top=10,
             rare_frac = rare / max(1, len(keys))
             # combine: coverage of remaining pile is main term,
             # completeness of the set is the evidence it's really in there
-            # a set must actually account for a decent slice of the pile;
-            # tiny parts-packs otherwise win on rare_frac alone
-            if len(keys) < 15 or cov < 0.01:
+            # A set must account for a decent slice of the pile, but "decent"
+            # has to scale with how much is in the pile: a fixed floor of 15
+            # matched parts meant a pile of 1-14 pieces could never rank
+            # anything at all.  Require at least a third of the distinct pile
+            # keys (min 1) so tiny parts-packs still cannot win on rare_frac.
+            need_keys = max(1, min(15, len(remaining) // 3))
+            if len(keys) < need_keys or cov < 0.01:
                 continue
             # penalty for parts packs / accessory sets
             if "pack" in meta.get("name", "").lower() or "sprocket" in meta.get("name","").lower():

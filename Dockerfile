@@ -1,9 +1,14 @@
 # BrickID — identification workstation
-# Stdlib-only Python; no pip dependencies.
+# Stdlib-only Python for the core app.  The recognition assist (recognize.py)
+# additionally needs torch + open_clip, installed CPU-only below; without them
+# the app still runs and /api/recognise returns a plain "clip unavailable".
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
+
+# Set WITH_RECOGNITION=0 to build a slim image (no torch, no CLIP model).
+ARG WITH_RECOGNITION=1
 
 # curl is needed by setup.sh to fetch the Rebrickable CSVs.
 # util-linux provides setpriv, used by the entrypoint to drop privileges after
@@ -12,6 +17,16 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates util-linux \
  && rm -rf /var/lib/apt/lists/* \
  && useradd -m -u 1000 -d /app brick
+
+# CPU-only torch keeps the image ~1.5 GB instead of ~5 GB.  open_clip_torch
+# pulls torchvision and huggingface_hub as well.  The CLIP weights (578 MB) are
+# NOT baked in: they are downloaded on first use into the volume's HF cache.
+RUN if [ "$WITH_RECOGNITION" = "1" ]; then \
+      pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+          torch torchvision \
+   && pip install --no-cache-dir open_clip_torch pillow \
+   && python3 -c "import torch, open_clip, PIL; print('recognition deps ok')" ; \
+    else echo "building without recognition"; fi
 
 # Read-only application code lives OUTSIDE /app on purpose.
 # /app is the writable state volume (data/, index.pkl, pile.json, auth.json).
