@@ -9,8 +9,10 @@ services:
     ports:
       - "${HOST_PORT:-8099}:8099"
     volumes:
-      # Unraid appdata convention. Holds data/ (CSVs), index.pkl, pile.json
-      # and the library/ render cache. The code itself stays in the image.
+      # Persistent state only: data/ (CSVs), index.pkl, pile.json, auth.json
+      # and the library/ render cache. The application code is NOT here —
+      # it lives at /opt/brickid/code in the image, so this mount can never
+      # shadow it.
       - /mnt/user/appdata/lego-id:/app
     environment:
       - TZ=Australia/Sydney

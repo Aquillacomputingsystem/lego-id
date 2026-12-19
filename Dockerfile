@@ -1,4 +1,4 @@
-# BrickID stage 1 — identification workstation
+# BrickID — identification workstation
 # Stdlib-only Python; no pip dependencies.
 FROM python:3.12-slim
 
@@ -11,14 +11,17 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && useradd -m -u 1000 -d /app brick
 
-# Read-only code. Runtime state (data/, index.pkl, pile.json) is the
-# /app volume, seeded from /app/code on first start by the entrypoint.
-COPY app.py auth.py match.py peel.py setup.sh /app/code/
-COPY static /app/code/static/
+# Read-only application code lives OUTSIDE /app on purpose.
+# /app is the writable state volume (data/, index.pkl, pile.json, auth.json).
+# A bind mount on /app replaces that directory entirely, so anything baked
+# into /app would vanish the moment a volume is attached. Keeping the code
+# at /opt/brickid/code makes the image immune to whatever is mounted.
+COPY app.py auth.py match.py peel.py setup.sh /opt/brickid/code/
+COPY static /opt/brickid/code/static/
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh /app/code/setup.sh \
- && chown -R brick:brick /app
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh /opt/brickid/code/setup.sh \
+ && chown -R brick:brick /opt/brickid /app
 
 USER brick
 WORKDIR /app
