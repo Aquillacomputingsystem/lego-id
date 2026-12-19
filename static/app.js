@@ -26,7 +26,22 @@ async function refreshStatus() {
 }
 
 /* ------------------------------------------------------------------ camera */
+function noCamera(message) {
+  $('#cam-hint').textContent =
+    'Camera unavailable: ' + message + ' — use Upload (works on plain HTTP).';
+}
+
 async function openCamera() {
+  // navigator.mediaDevices is undefined on plain HTTP except on localhost,
+  // because getUserMedia is a secure-context-only API.  Check before touching it.
+  if (!window.isSecureContext) {
+    noCamera('this page is not a secure context (HTTP on a LAN address)');
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    noCamera('this browser exposes no mediaDevices API');
+    return;
+  }
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: 'environment', width: { ideal: 1280 } },
@@ -42,9 +57,8 @@ async function openCamera() {
     $('#cam-hint').textContent =
       'Hold one piece in the frame, then Capture.';
   } catch (e) {
-    $('#cam-hint').textContent =
-      'Camera unavailable: ' + e.message +
-      ' — use Upload (works on plain HTTP).';
+    stream = null;
+    noCamera(e.message);
   }
 }
 

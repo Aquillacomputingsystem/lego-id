@@ -83,6 +83,24 @@ services:
 
 Then open `http://<unraid-ip>:8099/`.
 
+### Camera vs Upload
+
+`getUserMedia` is a secure-context-only API. Browsers expose it on `https://`
+and on `http://localhost`, and nowhere else — so on `http://<unraid-ip>:8099/`
+`navigator.mediaDevices` is `undefined` and the Open camera button cannot work,
+no matter what the server does. That is a browser rule, not a bug you can patch.
+
+Two ways to get a working camera:
+
+1. Put the container behind HTTPS. You already run Nginx Proxy Manager, so add
+   a proxy host for `lego-id.<your-domain>` pointing at `<unraid-ip>:8099` with
+   a Let's Encrypt cert; the camera then works from any device.
+2. Run a browser on the Unraid box itself and open
+   `http://localhost:8099/` — localhost counts as secure.
+
+Until then the **Upload** button is the supported path: it takes a phone photo
+(`capture="environment"`) or a file and works over plain HTTP.
+
 The compose file mounts `/mnt/user/appdata/lego-id` at `/app` — that volume holds
 `data/` (CSVs), `index.pkl`, `pile.json` and the `library/` render cache, so your
 pile survives image updates. The code stays in the image; on first start the
