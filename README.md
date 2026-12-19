@@ -45,34 +45,61 @@ Other endpoints: `/api/status`, `/api/search`, `/api/parts/<pn>`, `/api/pile`,
 `/api/confirm`, `/api/undo`, `/api/remove`, `/api/pile/import`,
 `/api/pile/clear`, `/api/confirm-set`, `/api/peel`.
 
-## Docker (Unraid)
+## Docker (GHCR)
+
+The image is published to GitHub Container Registry by
+`.github/workflows/docker-publish.yml` on every push to `main` (and on `v*`
+tags), for both `linux/amd64` and `linux/arm64`:
+
+```
+ghcr.io/aquillacomputingsystem/lego-id:latest
+```
 
 The image is self-contained: it fetches the Rebrickable CSVs and builds
 `index.pkl` on first start (~30 s, ~150 MB), then serves on port 8099.
 
-On the Unraid box, from the repo directory:
+On the Unraid box, just reference the image — no clone needed:
 
 ```
-cd /mnt/user/appdata/lego-id-build   # wherever you put the clone
-docker compose up -d --build
+docker pull ghcr.io/aquillacomputingsystem/lego-id:latest
+docker compose up -d
+```
+
+Or drop this into your Unraid template / compose:
+
+```
+services:
+  lego-id:
+    image: ghcr.io/aquillacomputingsystem/lego-id:latest
+    container_name: lego-id
+    restart: unless-stopped
+    ports:
+      - "8099:8099"
+    volumes:
+      - /mnt/user/appdata/lego-id:/app
+    environment:
+      - TZ=Australia/Sydney
 ```
 
 Then open `http://<unraid-ip>:8099/`.
 
 The compose file mounts `/mnt/user/appdata/lego-id` at `/app` — that volume holds
 `data/` (CSVs), `index.pkl`, `pile.json` and the `library/` render cache, so your
-pile survives rebuilds. The code stays in the image; on first start the
+pile survives image updates. The code stays in the image; on first start the
 entrypoint seeds the app files from `/app/code` into the volume. Change the host
 port with `HOST_PORT=8100 docker compose up -d`.
 
-If you would rather point it at the existing local data instead of re-downloading,
-copy `data/` and `index.pkl` into `/mnt/user/appdata/lego-id/` before starting and
-the entrypoint will skip the fetch.
+The package is private by default, so the Unraid box needs a pull token:
 
-There is no Docker daemon on the Hermes host, so these files were authored and
-validated here (shell syntax, build context, entrypoint seeding, and a simulated
-run of the seeded layout against the real catalogue — 37,421 sets in 2.0 s) but
-not built. Build them on Alshain or Tarazed.
+```
+echo <a GitHub token with read:packages> | docker login ghcr.io -u Aquillacomputingsystem --password-stdin
+```
+
+(Or make the package public under the repo's Packages tab, after which pull is
+anonymous.)
+
+To build locally instead of pulling, uncomment `build: .` in
+`docker-compose.yml` and run `docker compose up -d --build`.
 
 ## Quick start (stage 0 — the CLI)
 
@@ -151,7 +178,9 @@ data/            Rebrickable free CSVs — 148 MB
 refs/            LDraw part renders used for probes
 photos/          test photos used for the recognition experiments
 Dockerfile       image: python:3.12-slim, stdlib only, code in /app/code
-docker-compose.yml  Unraid service: /mnt/user/appdata/lego-id -> /app
+docker-compose.yml  Unraid service: /mnt/user/appdata/lego-id -> /app,
+                    image ghcr.io/aquillacomputingsystem/lego-id:latest
+.github/workflows/docker-publish.yml  builds+pushes image to GHCR on push
 docker-entrypoint.sh  seeds code into the volume, builds index on first run
 .dockerignore    keeps data/, index.pkl and photos out of the build context
 setup.sh         fetches the CSVs and builds index.pkl

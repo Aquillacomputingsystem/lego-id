@@ -1,7 +1,9 @@
 services:
   lego-id:
-    build: .
-    image: lego-id:stage1
+    # Pulled from GitHub Container Registry. To build locally instead:
+    #   docker compose build   (uncomment the build: line below)
+    image: ghcr.io/aquillacomputingsystem/lego-id:latest
+    # build: .
     container_name: lego-id
     restart: unless-stopped
     ports:
