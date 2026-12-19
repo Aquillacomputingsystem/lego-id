@@ -145,10 +145,15 @@ def _colours_by_part(data):
     return got
 
 
-def recognise(photo_path, data, colour=None, limit=6, pool_max=400):
+def recognise(photo_path, data, colour=None, limit=6, pool_max=1200):
     """Return a list of {part, name, score, thumb} suggestions for a photo.
 
     Never raises for a bad photo; returns {"hits": [], "error": ...} instead.
+
+    The candidate space is bounded by what we have an LDraw render for, so a
+    part with no render is invisible to this function no matter how the photo
+    looks.  `pool_max` bounds how many renders we are willing to fetch for
+    this one call; the cache makes subsequent calls on the same colour cheap.
     """
     if not os.path.exists(photo_path):
         return {"hits": [], "error": "photo not found"}
@@ -170,8 +175,12 @@ def recognise(photo_path, data, colour=None, limit=6, pool_max=400):
 
     # Prefer already-cached renders; if the cache is too thin, fetch a slice.
     cached = [p for p in pool if os.path.exists(os.path.join(LIBRARY, f"{p}.png"))]
-    if len(cached) < 40 and pool:
-        need = [p for p in pool[:pool_max] if p not in set(cached)]
+    if len(cached) < min(pool_max, len(pool)):
+        have = set(cached)
+        need = [p for p in pool if p not in have]
+        # Fetch until the candidate space is big enough to be useful.  A
+        # one-colour pool (e.g. 737 red parts) can be covered completely;
+        # the un-filtered 65k pool cannot, so it stops at pool_max and says so.
         for p in need[:pool_max - len(cached)]:
             _fetch_render(p, cbp.get(p, ["0"])[:4])
         cached = [p for p in pool if os.path.exists(os.path.join(LIBRARY, f"{p}.png"))]

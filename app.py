@@ -36,7 +36,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from match import load, build_idf, build_reverse, build_reverse_pn
-from peel import peel, re_alt
+from peel import peel, re_alt, rank_sets
 import auth
 
 STATIC = os.path.join(HERE, "static")
@@ -208,17 +208,26 @@ def thumb_part(pn, color=""):
 
 # ---------------------------------------------------------------- peel
 def compute_peel(n_sets=12, year_from=None, year_to=None, theme=None,
-                 min_gain=0.25):
+                 min_gain=0.25, limit=60):
     eng = engine()
     pile = load_pile()
     keys = pile_to_keys(pile)
     if not keys:
         return {"candidates": [], "unexplained": 0, "empty": True}
+    # `matched` is every set that could still explain the pile, ranked -- the
+    # full narrowing list.  `chosen` is the greedy peel: the sets that best
+    # account for the pile, used to work out what is left over.
+    matched, total = rank_sets(keys, eng["data"], eng["idf"], eng["rev"],
+                               year_from=year_from, year_to=year_to,
+                               theme=theme, limit=limit,
+                               rev_pn=eng["rev_pn"])
     chosen, left = peel(keys, eng["data"], eng["idf"], eng["rev"], eng["rev_pn"],
                         n_sets=n_sets, year_from=year_from, year_to=year_to,
                         theme=theme, min_gain=min_gain, verbose=False)
     return {
         "candidates": chosen,
+        "matched": matched,
+        "matched_total": total,
         "unexplained": len(left),
         "empty": False,
         "pile_keys": len(keys),

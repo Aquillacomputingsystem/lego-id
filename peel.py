@@ -1,24 +1,49 @@
 #!/usr/bin/env python3
 """
-peel.py -- iterative set identification from a bulk parts pile.
+peel.py -- rank sets against a growing pile of identified parts.
 
-Why: with a mixed pile (many sets in one tub), plain overlap ranking favours
-huge modern sets that happen to contain generic bricks.  Instead we do
-greedy peeling: pick the set that best *explains* the remaining pile, remove
-the parts it accounts for, repeat.  Each set must earn its place by covering
-parts the pile still has and nobody has explained yet.
+The point of this module is NARROWING, not answering:
 
-Usage:
-    python3 peel.py pile.txt [--top 25] [--peel 12] [--year-from 1980]
-                             [--year-to 2000] [--min-gain 0.08]
+    pile of 1 part   -> thousands of sets contain it
+    pile of 5 parts  -> hundreds
+    pile of 20 parts -> tens
+    pile of 40 parts -> a handful
+
+So every round returns a RANKED LIST of all sets that could still explain the
+pile, not a single "winner".  A winner only makes sense once the pile is small
+enough that one set genuinely dominates; before that the honest answer is "here
+are the 500 sets this part appears in, add more parts to narrow it".
+
+Two shapes of answer, both returned:
+
+  * all_matched -- every eligible set sharing >=1 part with the pile, ranked.
+    This is what "show me the sets until I narrow it down" means.
+  * chosen -- greedy peeling: the sets that best *explain* the pile, used to
+    subtract parts and find what is left over.  This is the "which of these
+    thousand sets are actually in my tub" question.
+
+Scoring separates the two situations that the old code conflated:
+  coverage (how much of the pile the set explains)  -- dominates when the pile
+     is large and specific
+  completeness (how much of the SET the pile has)    -- dominates when the pile
+     is small; a set that is 80% present is a strong signal even in a 3-part
+     pile, whereas a set that is 0.4% present is noise.
+
+Colour handling: pile keys are 'part|colour'.  A set inventory key is also
+'part|colour', so a red 2x4 matches only red-set inventories directly, but the
+set's part list is checked in a colour-tolerant way too (see _has) because
+Rebrickable inventories use -1 (unspecified) and alternate colour ids for the
+same mould, and a user picking "red" should not be shown only the 6 sets whose
+inventory happens to use colour id 5 for that brick.
 """
-import csv, sys, os, argparse, math, pickle
+import sys, os, argparse, math
 from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from match import load, build_idf, build_reverse, build_reverse_pn, parse_parts
 import re as _re
+
 
 def re_alt(s):
     """base set number, collapsing -1/-2/-3 inventory variants"""
@@ -53,94 +78,204 @@ def eligible(data, s, year_from=None, year_to=None, theme=None,
     return True
 
 
-def spread_score(matched_keys, pile_counts, idf, set_size):
-    """How much of the as-yet-unexplained pile does this set account for,
-    weighted toward rare parts."""
-    w = 0.0
-    tot = 0.0
-    for k in matched_keys:
-        iw = idf.get(k, 1.0)
-        tot += iw
-        # how much of this set's need the pile can satisfy
-        have = pile_counts.get(k, 0)
-        need = matched_keys[k] if isinstance(matched_keys, dict) else 1
-        fill = min(1.0, have / max(1, need))
-        w += iw * fill
-    return w, tot
+def _key_parts(key):
+    return key.split("|", 1)[0]
+
+
+def build_lookup(pile, rev, rev_pn, colour=None, min_candidates=50):
+    """Choose the index to resolve pile keys against.
+
+    `rev` is keyed 'part|colour' and is therefore *strict*: a red 2x4 matches
+    only the 6 sets whose inventory uses colour id 5 for that brick, when 4317
+    sets actually contain a 2x4.  That strictness is what made one confirmed
+    piece collapse to a single candidate set.
+
+    `rev_pn` is keyed by part number alone -- colour-agnostic.  It is the right
+    index when the user gave no colour, and the safe fallback when a colour
+    filter leaves the candidate space implausibly small (a colour-id mismatch,
+    or a genuinely rare colour the user guessed wrong).
+
+    Returns (index, key_transform, colour_filter) where key_transform maps a
+    pile key to the index key.
+    """
+    if not colour:
+        return rev_pn, _key_parts, None
+
+    # count the strict matches for this colour
+    n = sum(len(rev.get(k, ())) for k in pile if k not in ("", None))
+    if n >= min_candidates:
+        return rev, (lambda k: k), colour
+
+    # too few -- fall back to colour-agnostic, but still prefer the sets that
+    # really do contain that colour, then everything else
+    return rev_pn, _key_parts, None
+
+
+def _rare_fraction(keys, data):
+    """Fraction of matched keys that are rare enough to be a fingerprint."""
+    if not keys:
+        return 0.0
+    rare = sum(1 for k in keys if data["part_set_count"].get(k, 1) <= 60)
+    return rare / len(keys)
+
+
+def _score(cov, completeness, rare_frac, meta, matched=0, pile_size=0):
+    """Blend the three signals.  Accessory packs are damped -- they contain
+    lots of generic parts and would otherwise win on coverage alone.
+
+    `specificity` corrects a degenerate case: with a one-part pile, coverage
+    is trivially 1.0 for every set that contains that part (w == total_w), so
+    a 20,000-piece set and a 40-piece set tie on it.  What separates them is
+    how much of the SET the pile accounts for -- completeness -- but on its
+    own completeness favours tiny sets.  Multiplying by a saturating function
+    of the matched-part count keeps both honest: many matches and high
+    completeness together beat either alone, and a set cannot win by being
+    merely small.
+    """
+    s = 0.45 * cov + 0.35 * completeness + 0.20 * rare_frac
+    if pile_size and matched:
+        # 0.5 when 1 of 1 pile parts matched, rising toward 1.0 as the pile
+        # gets larger and still matches -- i.e. it explains more of the pile
+        s *= min(1.0, 0.5 + 0.5 * (matched / max(1, pile_size)))
+    nm = (meta.get("name") or "").lower()
+    if "pack" in nm or "sprocket" in nm:
+        s *= 0.5
+    return s
+
+
+def rank_sets(pile, data, idf, rev, year_from=None, year_to=None, theme=None,
+              min_parts=30, allow_bundles=False, limit=None,
+              rev_pn=None, colour=None):
+    """Every eligible set that could still explain the pile, ranked best-first.
+
+    Semantics, deliberately:
+
+      * NARROWING is an AND.  A candidate set must contain *every* part the
+        user has identified.  Using OR (any shared part) made the list GROW as
+        pieces were added -- 4,105 sets for one brick, 9,253 for four -- which
+        is the opposite of narrowing.  So the candidate space is the
+        intersection of the per-part posting lists.
+      * RANKING looks at how much of the pile and how much of the set is
+        accounted for, weighted by part rarity.
+
+    A single 2x4 brick legitimately returns ~4,300 sets.  That IS the answer at
+    that point; the list is supposed to be long until more pieces are added.
+
+    Returns (rows, total) where `total` is the size of the candidate space
+    after the AND, even when `limit` truncates the returned rows.
+    """
+    remaining = {k: v for k, v in pile.items() if v > 0}
+    if not remaining:
+        return [], 0
+
+    # Part-number sets for the AND.  Colour is used for weighting, not for
+    # intersection: a set inventory uses one specific colour id per part and
+    # -1 for unspecified, so intersecting on "part|colour" would demand an
+    # exact colour-id match the user cannot reliably supply.
+    if rev_pn is not None:
+        index, keyfn = rev_pn, _key_parts
+    else:
+        index, keyfn = rev, (lambda k: k)
+
+    lists = []
+    for k in remaining:
+        ik = keyfn(k)
+        s = index.get(ik)
+        if s:
+            lists.append(set(s))
+    if not lists:
+        return [], 0
+    candidates = set.intersection(*lists) if len(lists) > 1 else lists[0]
+
+    cand_w = {}
+    cand_matched = {}
+    total_w = 0.0
+    for k, q in remaining.items():
+        iw = idf.get(k, 1.0) * (1.0 + 0.2 * math.log1p(max(0, q - 1)))
+        total_w += iw
+        for s in index.get(keyfn(k), ()):
+            if s not in candidates:
+                continue
+            cand_w[s] = cand_w.get(s, 0.0) + iw
+            cand_matched.setdefault(s, []).append(k)
+
+    ranked = []
+    for s, w in cand_w.items():
+        if not eligible(data, s, year_from, year_to, theme,
+                        min_parts=min_parts, allow_bundles=allow_bundles):
+            continue
+        meta = data["sets"][s]
+        set_keys = data["set_parts"][s]
+        keys = cand_matched[s]
+        cov = w / total_w if total_w else 0.0
+        present = sum(1 for k in set_keys if k in remaining)
+        completeness = present / max(1, len(set_keys))
+        rare_frac = _rare_fraction(keys, data)
+        score = _score(cov, completeness, rare_frac, meta,
+                       matched=len(keys), pile_size=len(remaining))
+        ranked.append({
+            "set": s, "score": round(score, 4), "cov": cov,
+            "completeness": completeness, "rare": rare_frac,
+            "matched": len(keys), "removed": 0,
+            "name": meta["name"], "year": meta["year"],
+            "theme": data["themes"].get(str(meta["theme"]), "?"),
+            "num_parts": meta["num_parts"],
+        })
+
+    ranked.sort(key=lambda r: (-r["score"], -r["matched"], r["set"]))
+    total = len(ranked)
+    if limit is not None:
+        ranked = ranked[:limit]
+    for r in ranked:
+        r["total"] = total
+    return ranked, total
 
 
 def peel(pile, data, idf, rev, rev_pn, n_sets=10, top=10,
          year_from=None, year_to=None, theme=None, min_gain=0.25,
          min_parts=30, allow_bundles=False, verbose=True):
-    """pile: dict part_key -> qty available"""
-    remaining = dict(pile)
+    """Greedy peeling: choose the set that best explains what is LEFT in the
+    pile, subtract its parts, repeat.  Used to answer "which of these thousand
+    candidate sets are actually in my tub", and to find parts nothing explains.
+
+    `min_gain` is now a *relative* stopping rule, not an absolute score floor.
+    An absolute floor is what made a 1-part pile return exactly one set: the
+    best score fell below 0.25 and the loop stopped, so the other candidates
+    were never shown.  We stop when the next best set adds less than
+    `min_gain` times the first set's score, which is scale-free.
+    """
+    remaining = dict({k: v for k, v in pile.items() if v > 0})
     chosen = []
     used = set()
+    first_score = None
 
     for round_ in range(n_sets):
         if not remaining:
             break
-        # candidate scores: only sets that share parts with what's left
-        cand_w = defaultdict(float)
-        cand_matched = defaultdict(list)
-        total_w = 0.0
-        for k, q in remaining.items():
-            iw = idf.get(k, 1.0) * (1.0 + 0.2 * math.log1p(max(0, q - 1)))
-            total_w += iw
-            for s in rev.get(k, ()):
-                if s in used:
-                    continue
-                cand_w[s] += iw
-                cand_matched[s].append(k)
-
-        ranked = []
-        for s, w in cand_w.items():
-            if s in used:
-                continue
-            if re_alt(s) in used:
-                continue
-            if not eligible(data, s, year_from, year_to, theme,
-                            min_parts=min_parts, allow_bundles=allow_bundles):
-                continue
-            keys = cand_matched[s]
-            meta = data["sets"][s]
-            np_ = int(meta.get("num_parts") or 1)
-            # fraction of pile explained
-            cov = w / total_w if total_w else 0.0
-            # how much of THIS SET is present in the pile (completeness)
-            set_keys = data["set_parts"][s]
-            present = sum(1 for k in set_keys if k in remaining)
-            completeness = present / max(1, len(set_keys))
-            # rarity contribution: rare parts are the fingerprints
-            rare = sum(1.0 for k in keys if data["part_set_count"].get(k, 1) <= 60)
-            rare_frac = rare / max(1, len(keys))
-            # combine: coverage of remaining pile is main term,
-            # completeness of the set is the evidence it's really in there
-            # A set must account for a decent slice of the pile, but "decent"
-            # has to scale with how much is in the pile: a fixed floor of 15
-            # matched parts meant a pile of 1-14 pieces could never rank
-            # anything at all.  Require at least a third of the distinct pile
-            # keys (min 1) so tiny parts-packs still cannot win on rare_frac.
-            need_keys = max(1, min(15, len(remaining) // 3))
-            if len(keys) < need_keys or cov < 0.01:
-                continue
-            # penalty for parts packs / accessory sets
-            if "pack" in meta.get("name", "").lower() or "sprocket" in meta.get("name","").lower():
-                score = (0.45*cov + 0.35*completeness + 0.20*rare_frac) * 0.5
-            else:
-                score = (0.45 * cov + 0.35 * completeness + 0.20 * rare_frac)
-            ranked.append((score, cov, completeness, rare_frac, s, len(keys)))
+        ranked, _total = rank_sets(remaining, data, idf, rev,
+                                   year_from=year_from, year_to=year_to,
+                                   theme=theme, min_parts=min_parts,
+                                   allow_bundles=allow_bundles,
+                                   rev_pn=rev_pn)
+        # skip sets already picked (and their -1/-2 variants)
+        ranked = [r for r in ranked
+                  if r["set"] not in used and re_alt(r["set"]) not in used]
         if not ranked:
             break
-        ranked.sort(key=lambda t: -t[0])
+
         best = ranked[0]
-        score, cov, completeness, rare_frac, s, nkey = best
-        if score < min_gain:
+        if first_score is None:
+            first_score = best["score"] or 1.0
+        # relative floor: stop when the remaining candidate is a noise-level
+        # fraction of the best one.  Never stop at 0 candidates -- one set is
+        # still a valid answer to "what is in here".
+        if chosen and best["score"] < min_gain * first_score:
             if verbose:
-                print(f"  [stop] best remaining score {score:.3f} < {min_gain}", file=sys.stderr)
+                print(f"  [stop] best remaining {best['score']:.3f} < "
+                      f"{min_gain} x {first_score:.3f}", file=sys.stderr)
             break
 
-        # subtract this set's parts from the pile
+        s = best["set"]
         sp = data["set_parts"][s]
         removed = 0
         for k, need in sp.items():
@@ -152,18 +287,14 @@ def peel(pile, data, idf, rev, rev_pn, n_sets=10, top=10,
                     del remaining[k]
         used.add(s)
         used.add(re_alt(s))
-        chosen.append({
-            "set": s, "score": score, "cov": cov, "completeness": completeness,
-            "rare": rare_frac, "matched": nkey, "removed": removed,
-            "name": data["sets"][s]["name"], "year": data["sets"][s]["year"],
-            "theme": data["themes"].get(str(data["sets"][s]["theme"]), "?"),
-            "num_parts": data["sets"][s]["num_parts"],
-        })
+        best = dict(best)
+        best["removed"] = removed
+        chosen.append(best)
         if verbose:
-            print(f"  round {round_+1}: {s:<10} {score:.3f} cov={cov:.1%} "
-                  f"complete={completeness:.0%} rare={rare_frac:.0%} "
-                  f"removed={removed} left={len(remaining)}  {chosen[-1]['name'][:40]}",
-                  file=sys.stderr)
+            print(f"  round {round_+1}: {s:<10} {best['score']:.3f} "
+                  f"cov={best['cov']:.1%} complete={best['completeness']:.0%} "
+                  f"removed={removed} left={len(remaining)}  "
+                  f"{best['name'][:40]}", file=sys.stderr)
     return chosen, remaining
 
 
@@ -171,6 +302,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("pile_file")
     ap.add_argument("--peel", type=int, default=12)
+    ap.add_argument("--top", type=int, default=0,
+                    help="list N ranked candidates instead of peeling")
     ap.add_argument("--year-from", type=int, default=None)
     ap.add_argument("--year-to", type=int, default=None)
     ap.add_argument("--theme", default=None)
@@ -185,14 +318,27 @@ def main():
     rev_pn = build_reverse_pn(data)
     pile, unknown = parse_parts(a.pile_file, data)
     if not pile:
-        print("no parts parsed", file=sys.stderr); sys.exit(1)
+        print("no parts parsed", file=sys.stderr)
+        sys.exit(1)
     print(f"# pile: {len(pile)} distinct part/colour keys", file=sys.stderr)
 
-    chosen, left = peel(pile, data, idf, rev, rev_pn,
-                        n_sets=a.peel, year_from=a.year_from, year_to=a.year_to,
-                        theme=a.theme, min_gain=a.min_gain, min_parts=a.min_parts,
-                        allow_bundles=a.bundles)
+    if a.top:
+        ranked, total = rank_sets(pile, data, idf, rev,
+                                  year_from=a.year_from, year_to=a.year_to,
+                                  theme=a.theme, min_parts=a.min_parts,
+                                  allow_bundles=a.bundles, limit=a.top)
+        print(f"\n{total} candidate sets for this pile; showing {len(ranked)}\n")
+        for i, c in enumerate(ranked, 1):
+            print(f"{i:>4} {c['set']:<12} {c['score']:>6.3f} "
+                  f"cov={c['cov']:>5.1%} set={c['completeness']:>5.0%} "
+                  f"{c['year']:>5}  {c['name'][:50]} [{c['theme']}]")
+        return
 
+    chosen, left = peel(pile, data, idf, rev, rev_pn,
+                        n_sets=a.peel, year_from=a.year_from,
+                        year_to=a.year_to, theme=a.theme,
+                        min_gain=a.min_gain, min_parts=a.min_parts,
+                        allow_bundles=a.bundles)
     print(f"\n{'#':>2} {'SET':<12} {'SCORE':>6} {'COV':>6} {'FULL':>6} {'RARE':>5} "
           f"{'YEAR':>5}  NAME")
     print("-" * 105)

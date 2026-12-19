@@ -335,38 +335,72 @@ async function refreshPeel() {
     if (yt) qs.set('year_to', yt);
     const r = await fetch('/api/peel?' + qs.toString()).then(r => r.json());
     if (r.error) { cand.innerHTML = `<div class="empty">error: ${esc(r.error)}</div>`; return; }
-    if (r.empty || !r.candidates.length) {
+    if (r.empty || !(r.matched || []).length) {
       cand.innerHTML = '<div class="empty">No candidate sets yet — add more distinct pieces (and prefer rare / unusual ones).</div>';
       $('#unexplained').textContent = '';
       return;
     }
     cand.innerHTML = '';
-    r.candidates.forEach((c, i) => {
+
+    /* Two views of the same pile:
+       .matched    every set that could still explain the pile, ranked. This
+                   starts in the thousands and shrinks as pieces are added --
+                   that narrowing is the whole point of this panel.
+       .candidates the greedy peel: the few sets that best account for what
+                   has been identified so far. */
+    const matched = r.matched || [];
+    const total = r.matched_total || matched.length;
+
+    const mhead = el('div', 'peel-head');
+    mhead.innerHTML = `<b>${total.toLocaleString()} set${total === 1 ? '' : 's'} still possible</b>` +
+      (r.pile_keys ? ` from ${r.pile_keys} distinct piece${r.pile_keys === 1 ? '' : 's'}` : '') +
+      ` — showing the top ${matched.length}` +
+      (total > matched.length ? '. Add more pieces to narrow it down.' : '');
+    cand.appendChild(mhead);
+
+    matched.forEach((c, i) => {
       const d = el('div', 'cand');
-      const img = c.img || '';
       d.innerHTML =
-        `${img ? `<img loading="lazy" src="${esc(img)}" onerror="this.style.opacity=.15">` : ''}` +
         `<div class="meta">` +
           `<div class="nm">${i + 1}. ${esc(c.name)}</div>` +
           `<div class="det">${esc(c.set)} · ${esc(c.year)} · ${esc(c.theme)} · ${esc(c.num_parts)} pcs</div>` +
-          `<div class="det">covers ${(c.cov * 100).toFixed(0)}% of pile · ` +
-          `set ${(c.completeness * 100).toFixed(0)}% present · ` +
-          `${c.rare > 0 ? (c.rare * 100).toFixed(0) + '% rare' : 'no rare'} · removed ${c.removed}</div>` +
+          `<div class="det">${c.matched} piece${c.matched === 1 ? '' : 's'} matched · ` +
+          `set ${(c.completeness * 100).toFixed(1)}% present</div>` +
         `</div>` +
         `<div class="score">${c.score.toFixed(3)}</div>`;
-      const b = el('button', '', 'Confirm');
-      b.title = 'Subtract this set\'s parts from the pile';
-      b.onclick = async () => {
-        if (!confirm(`Confirm ${c.set} — ${c.name}?\nThis subtracts its parts from the pile.`)) return;
-        await fetch('/api/confirm-set', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ set: c.set }),
-        });
-        await refreshPile(); await refreshPeel();
-      };
-      d.appendChild(b);
       cand.appendChild(d);
     });
+
+    if ((r.candidates || []).length) {
+      const phead = el('div', 'peel-head');
+      phead.innerHTML = '<b>Best-explaining sets</b> (greedy peel — subtracts each set\u2019s parts from the pile)';
+      cand.appendChild(phead);
+      r.candidates.forEach((c, i) => {
+        const d = el('div', 'cand best');
+        d.innerHTML =
+          `<div class="meta">` +
+            `<div class="nm">${i + 1}. ${esc(c.name)}</div>` +
+            `<div class="det">${esc(c.set)} · ${esc(c.year)} · ${esc(c.theme)} · ${esc(c.num_parts)} pcs</div>` +
+            `<div class="det">covers ${(c.cov * 100).toFixed(0)}% of pile · ` +
+            `set ${(c.completeness * 100).toFixed(0)}% present · ` +
+            `${c.rare > 0 ? (c.rare * 100).toFixed(0) + '% rare' : 'no rare'} · removed ${c.removed}</div>` +
+          `</div>` +
+          `<div class="score">${c.score.toFixed(3)}</div>`;
+        const b = el('button', '', 'Confirm');
+        b.title = 'Subtract this set parts from the pile';
+        b.onclick = async () => {
+          if (!confirm(`Confirm ${c.set} — ${c.name}?\nThis subtracts its parts from the pile.`)) return;
+          await fetch('/api/confirm-set', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ set: c.set }),
+          });
+          await refreshPile(); await refreshPeel();
+        };
+        d.appendChild(b);
+        cand.appendChild(d);
+      });
+    }
+
     $('#unexplained').textContent =
       `${r.pile_keys} distinct pile keys · ${r.unexplained} still unexplained ` +
       `after ${r.candidates.length} set${r.candidates.length === 1 ? '' : 's'}`;
