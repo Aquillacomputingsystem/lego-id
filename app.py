@@ -41,6 +41,7 @@ import auth
 
 STATIC = os.path.join(HERE, "static")
 PILE_FILE = os.path.join(HERE, "pile.json")
+CAPTURES = os.path.join(HERE, "captures")
 
 # ---------------------------------------------------------------- engine state
 # Loading index.pkl takes ~5s; do it once at startup, never per request.
@@ -191,18 +192,18 @@ def colors_for_part(pn):
 # ---------------------------------------------------------------- thumbnail proxy
 def thumb_part(pn, color=""):
     """Thumbnail URL for a part.  Uses the LDraw render path confirmed working
-    at stage 0: cdn.rebrickable.com/media/thumbs/parts/ldraw/{color}/{part}.png
+    at stage 0: cdn.rebrickable.com/media/parts/ldraw/{color}/{part}.png
     Falls back to the part photo from inventory data if the user browsed one."""
     if color:
-        return f"https://cdn.rebrickable.com/media/thumbs/parts/ldraw/{color}/{pn}.png"
+        return f"https://cdn.rebrickable.com/media/parts/ldraw/{color}/{pn}.png"
     d = engine()["data"]
     # try a colour this part exists in
     for s, sp in d["set_parts"].items():
         for k in sp:
             p, cid = k.split("|", 1)
             if p == pn:
-                return f"https://cdn.rebrickable.com/media/thumbs/parts/ldraw/{cid}/{pn}.png"
-    return f"https://cdn.rebrickable.com/media/thumbs/parts/ldraw/0/{pn}.png"
+                return f"https://cdn.rebrickable.com/media/parts/ldraw/{cid}/{pn}.png"
+    return f"https://cdn.rebrickable.com/media/parts/ldraw/0/{pn}.png"
 
 
 # ---------------------------------------------------------------- peel
@@ -414,6 +415,23 @@ class Handler(BaseHTTPRequestHandler):
             color = unquote(bits[1]) if len(bits) > 1 else ""
             return self._json({"url": thumb_part(pn, color)})
 
+        if p.startswith("/library/"):
+            # Cached LDraw renders used by the recognition assist.  Whitelist
+            # the filename to a single .png with no path separators.
+            name = p[len("/library/"):]
+            if "/" in name or "\\" in name or not name.endswith(".png") \
+                    or name in (".png", "..png"):
+                return self._json({"error": "no route"}, 404)
+            path = os.path.join(HERE, "library", name)
+            if not os.path.isfile(path):
+                return self._json({"error": "not found"}, 404)
+            return self._file(path, "image/png")
+
+        if p == "/api/recognise":
+            # POST only -- see do_POST.  GET is a 405 so a stray fetch cannot
+            # trigger a model load.
+            return self._json({"error": "POST only"}, 405)
+
         if p == "/api/me":
             u2 = self._user()
             if not u2:
@@ -526,6 +544,32 @@ class Handler(BaseHTTPRequestHandler):
             if err:
                 return self._json({"error": err}, 400)
             return self._json({"ok": True, "user": new_user})
+
+        if p == "/api/recognise":
+            # Accepts the captured photo as a data URL.  Saves it to the
+            # captures dir and returns CLIP suggestions.  This is an ASSIST:
+            # it never writes to the pile, the user still taps a result.
+            data_url = str(body.get("image", ""))
+            colour = body.get("colour") or body.get("color") or None
+            if "," not in data_url:
+                return self._json({"error": "image required"}, 400)
+            try:
+                import base64
+                blob = base64.b64decode(data_url.split(",", 1)[1])
+            except Exception as e:
+                return self._json({"error": f"bad image: {e}"}, 400)
+            os.makedirs(CAPTURES, exist_ok=True)
+            shot = os.path.join(CAPTURES, f"cap_{int(time.time()*1000)}.jpg")
+            with open(shot, "wb") as f:
+                f.write(blob)
+            try:
+                import recognize
+                res = recognize.recognise(shot, engine()["data"],
+                                          colour=colour, limit=6)
+            except Exception as e:
+                res = {"hits": [], "error": str(e)}
+            res["image"] = os.path.basename(shot)
+            return self._json(res)
 
         if p == "/api/confirm":
             part = str(body.get("part", "")).strip()

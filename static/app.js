@@ -95,6 +95,7 @@ function capture() {
   v.hidden = true;
   $('#btn-snap').disabled = true;
   $('#btn-retake').hidden = false;
+  $('#suggest-row').hidden = false;
   $('#cam-hint').textContent =
     'Photo captured. Now find the piece in the search box below.';
 }
@@ -115,6 +116,7 @@ function onUpload(e) {
   shot.hidden = false;
   $('#video').hidden = true;
   $('#btn-retake').hidden = false;
+  $('#suggest-row').hidden = false;
   $('#cam-hint').textContent =
     'Photo loaded. Now find the piece in the search box below.';
 }
@@ -139,7 +141,7 @@ async function doSearch() {
     for (const h of r.hits) {
       const d = el('div', 'result');
       d.innerHTML =
-        `<img loading="lazy" src="https://cdn.rebrickable.com/media/thumbs/parts/ldraw/${color || '0'}/${encodeURIComponent(h.part)}.png" onerror="this.style.opacity=.15">` +
+        `<img loading="lazy" src="https://cdn.rebrickable.com/media/parts/ldraw/${color || '0'}/${encodeURIComponent(h.part)}.png" onerror="this.style.opacity=.15">` +
         `<div class="pn">${esc(h.part)}</div>` +
         `<div class="nm" title="${esc(h.name)}">${esc(h.name)}</div>`;
       d.onclick = () => pick(h.part, h.name);
@@ -147,6 +149,56 @@ async function doSearch() {
     }
   } catch (e) {
     results.innerHTML = `<div class="empty">search failed: ${esc(e.message)}</div>`;
+  }
+}
+
+/* ------------------------------------------------------------------ suggest */
+async function doSuggest() {
+  const shot = $('#shot');
+  const out = $('#suggest');
+  if (!shot.src) { out.innerHTML = '<div class="empty">No photo yet — capture or upload one.</div>'; return; }
+  // The shot may be a blob: URL from an upload; convert to a data URL so the
+  // server can read it.
+  let dataUrl = shot.src;
+  if (!dataUrl.startsWith('data:')) {
+    const c = document.createElement('canvas');
+    c.width = shot.naturalWidth || shot.width;
+    c.height = shot.naturalHeight || shot.height;
+    c.getContext('2d').drawImage(shot, 0, 0);
+    dataUrl = c.toDataURL('image/jpeg', 0.85);
+  }
+  const btn = $('#btn-suggest');
+  btn.disabled = true;
+  out.innerHTML = '<div class="empty">comparing photo against catalogue…</div>';
+  try {
+    const r = await fetch('/api/recognise', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image: dataUrl, colour: $('#color').value || null }),
+    }).then(r => r.json());
+    if (r.error) { out.innerHTML = `<div class="empty">${esc(r.error)}</div>`; return; }
+    if (!r.hits || !r.hits.length) {
+      out.innerHTML = '<div class="empty">No suggestions — try a colour filter, or search by name.</div>';
+      return;
+    }
+    out.innerHTML = '';
+    const head = el('div', 'suggest-head');
+    head.textContent = `Suggestions (compared against ${r.pool} parts` +
+      (r.colour ? `, colour ${r.colour}` : ', no colour filter') + ') — tap the right one:';
+    out.appendChild(head);
+    for (const h of r.hits) {
+      const d = el('div', 'result');
+      d.innerHTML =
+        `<img src="${esc(h.thumb)}" onerror="this.style.opacity=.15">` +
+        `<div class="pn">${esc(h.part)}</div>` +
+        `<div class="nm" title="${esc(h.name)}">${esc(h.name)}</div>` +
+        `<div class="pn">${h.score.toFixed(3)}</div>`;
+      d.onclick = () => pick(h.part, h.name);
+      out.appendChild(d);
+    }
+  } catch (e) {
+    out.innerHTML = `<div class="empty">suggest failed: ${esc(e.message)}</div>`;
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -242,7 +294,7 @@ async function refreshPile() {
   for (const e of r.entries) {
     const chip = el('span', 'chip');
     chip.innerHTML =
-      `<img loading="lazy" src="https://cdn.rebrickable.com/media/thumbs/parts/ldraw/${encodeURIComponent(e.color)}/${encodeURIComponent(e.part)}.png" onerror="this.style.opacity=.15">` +
+      `<img loading="lazy" src="https://cdn.rebrickable.com/media/parts/ldraw/${encodeURIComponent(e.color)}/${encodeURIComponent(e.part)}.png" onerror="this.style.opacity=.15">` +
       `<span title="${esc(e.name)}">${esc(e.name.slice(0, 22))} · ${esc(e.color_name)} ×${e.qty}</span>`;
     const x = el('button', '', '×');
     x.title = 'remove';
@@ -330,6 +382,7 @@ function wire() {
   $('#btn-retake').onclick = retake;
   $('#file').onchange = onUpload;
   $('#btn-search').onclick = doSearch;
+  $('#btn-suggest').onclick = doSuggest;
   $('#q').oninput = () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(doSearch, 260);

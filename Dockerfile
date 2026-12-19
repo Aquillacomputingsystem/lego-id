@@ -18,7 +18,7 @@ RUN apt-get update \
 # A bind mount on /app replaces that directory entirely, so anything baked
 # into /app would vanish the moment a volume is attached. Keeping the code
 # at /opt/brickid/code makes the image immune to whatever is mounted.
-COPY app.py auth.py match.py peel.py setup.sh /opt/brickid/code/
+COPY app.py auth.py match.py peel.py recognize.py setup.sh /opt/brickid/code/
 COPY static /opt/brickid/code/static/
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
