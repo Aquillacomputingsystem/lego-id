@@ -1,0 +1,19 @@
+# Rebrickable CSVs (downloaded by setup.sh)
+data/
+
+# Built index (regenerate with setup.sh)
+index.pkl
+
+# Runtime state — your pile
+pile.json
+server.log
+
+# Cached LDraw renders
+library/
+
+# Scratch / test captures
+photos/
+refs/
+*.png
+*.jpg
+__pycache__/

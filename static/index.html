@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BrickID — piece identification</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>BrickID</h1>
+  <span class="sub">identify a piece &rarr; narrow the sets</span>
+  <span id="status" class="status">loading…</span>
+</header>
+
+<main>
+  <!-- LEFT: identify a piece -->
+  <section class="panel" id="identify">
+    <h2>1. Identify a piece</h2>
+
+    <div class="camera">
+      <video id="video" autoplay playsinline muted></video>
+      <canvas id="canvas" hidden></canvas>
+      <img id="shot" alt="" hidden>
+      <div class="cam-actions">
+        <button id="btn-cam" class="primary">Open camera</button>
+        <button id="btn-snap" disabled>Capture</button>
+        <button id="btn-retake" hidden>Retake</button>
+        <label class="file">Upload
+          <input type="file" id="file" accept="image/*" capture="environment">
+        </label>
+      </div>
+      <p class="hint" id="cam-hint">
+        Point at one piece. The photo is for your reference — you pick the
+        match from the gallery below.
+      </p>
+    </div>
+
+    <div class="searchbox">
+      <input id="q" type="search" placeholder="Search: 2x4 brick, 3001, plate, tile…"
+             autocomplete="off" spellcheck="false">
+      <select id="color">
+        <option value="">any colour</option>
+      </select>
+      <button id="btn-search">Search</button>
+    </div>
+
+    <div id="results" class="results"></div>
+
+    <div class="picked" id="picked" hidden></div>
+  </section>
+
+  <!-- RIGHT: pile + candidate sets -->
+  <section class="panel" id="sets">
+    <h2>2. Pile &amp; candidate sets</h2>
+
+    <div class="pile-head">
+      <span id="pile-count">0 pieces</span>
+      <button id="btn-undo" disabled>Undo</button>
+      <button id="btn-clear">Clear</button>
+    </div>
+    <div id="pile" class="pile"></div>
+
+    <div class="peel-controls">
+      <label>Sets <input id="k" type="number" value="12" min="1" max="40"></label>
+      <label>from <input id="year-from" type="number" placeholder="1980"></label>
+      <label>to <input id="year-to" type="number" placeholder="2005"></label>
+      <button id="btn-peel">Recompute</button>
+    </div>
+
+    <div id="candidates" class="candidates"></div>
+    <div id="unexplained" class="unexplained"></div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

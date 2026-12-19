@@ -1,0 +1,312 @@
+/* BrickID stage 1 -- front end.
+   The camera is a capture tool, not an oracle: capture, then pick the match
+   from the searchable gallery.  Confirming a piece grows the pile and re-runs
+   the peeling engine, so the candidate set list narrows as you go. */
+
+const $ = (s) => document.querySelector(s);
+const el = (t, cls, txt) => {
+  const n = document.createElement(t);
+  if (cls) n.className = cls;
+  if (txt !== undefined) n.textContent = txt;
+  return n;
+};
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+let COLORS = [];        // id -> name, from the color dropdown we build
+let picked = null;      // {part, name}
+let stream = null;
+
+/* ------------------------------------------------------------------ status */
+async function refreshStatus() {
+  const r = await fetch('/api/status').then(r => r.json());
+  $('#status').textContent =
+    `${r.sets.toLocaleString()} sets · ${r.parts.toLocaleString()} parts · ` +
+    `engine ${r.load_seconds}s`;
+}
+
+/* ------------------------------------------------------------------ camera */
+async function openCamera() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: 1280 } },
+      audio: false,
+    });
+    const v = $('#video');
+    v.srcObject = stream;
+    v.hidden = false;
+    $('#shot').hidden = true;
+    $('#btn-snap').disabled = false;
+    $('#btn-cam').hidden = true;
+    $('#btn-retake').hidden = true;
+    $('#cam-hint').textContent =
+      'Hold one piece in the frame, then Capture.';
+  } catch (e) {
+    $('#cam-hint').textContent =
+      'Camera unavailable: ' + e.message +
+      ' — use Upload (works on plain HTTP).';
+  }
+}
+
+function capture() {
+  const v = $('#video');
+  const c = $('#canvas');
+  c.width = v.videoWidth || 640;
+  c.height = v.videoHeight || 480;
+  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+  const shot = $('#shot');
+  shot.src = c.toDataURL('image/jpeg', 0.82);
+  shot.hidden = false;
+  v.hidden = true;
+  $('#btn-snap').disabled = true;
+  $('#btn-retake').hidden = false;
+  $('#cam-hint').textContent =
+    'Photo captured. Now find the piece in the search box below.';
+}
+
+function retake() {
+  $('#shot').hidden = true;
+  $('#video').hidden = false;
+  $('#btn-snap').disabled = false;
+  $('#btn-retake').hidden = true;
+  $('#cam-hint').textContent = 'Hold one piece in the frame, then Capture.';
+}
+
+function onUpload(e) {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  const shot = $('#shot');
+  shot.src = URL.createObjectURL(f);
+  shot.hidden = false;
+  $('#video').hidden = true;
+  $('#btn-retake').hidden = false;
+  $('#cam-hint').textContent =
+    'Photo loaded. Now find the piece in the search box below.';
+}
+
+/* ------------------------------------------------------------------ search */
+let searchTimer = null;
+async function doSearch() {
+  const q = $('#q').value.trim();
+  const color = $('#color').value;
+  const results = $('#results');
+  if (!q) { results.innerHTML = ''; return; }
+  results.innerHTML = '<div class="empty">searching…</div>';
+  try {
+    const url = `/api/search?q=${encodeURIComponent(q)}&limit=48` +
+      (color ? `&color=${encodeURIComponent(color)}` : '');
+    const r = await fetch(url).then(r => r.json());
+    if (!r.hits.length) {
+      results.innerHTML = '<div class="empty">no parts matched</div>';
+      return;
+    }
+    results.innerHTML = '';
+    for (const h of r.hits) {
+      const d = el('div', 'result');
+      d.innerHTML =
+        `<img loading="lazy" src="https://cdn.rebrickable.com/media/thumbs/parts/ldraw/${color || '0'}/${encodeURIComponent(h.part)}.png" onerror="this.style.opacity=.15">` +
+        `<div class="pn">${esc(h.part)}</div>` +
+        `<div class="nm" title="${esc(h.name)}">${esc(h.name)}</div>`;
+      d.onclick = () => pick(h.part, h.name);
+      results.appendChild(d);
+    }
+  } catch (e) {
+    results.innerHTML = `<div class="empty">search failed: ${esc(e.message)}</div>`;
+  }
+}
+
+/* ------------------------------------------------------------------ pick + confirm */
+async function pick(part, name) {
+  picked = { part, name };
+  const r = await fetch(`/api/parts/${encodeURIComponent(part)}`).then(r => r.json());
+  const box = $('#picked');
+  box.hidden = false;
+  box.innerHTML = `<h3>${esc(r.name)} <small style="color:var(--dim)">${esc(part)}</small></h3>`;
+
+  const row = el('div', 'color-row');
+  row.appendChild(el('span', 'color-name', `exists in ${r.colors.length} colours in ${r.in_sets.toLocaleString()} sets:`));
+  let chosen = null;
+
+  const swatches = [];
+  function selectColor(cid) {
+    chosen = cid;
+    swatches.forEach(s => s.classList.toggle('sel', s.dataset.cid === cid));
+  }
+
+  for (const c of r.colors.slice(0, 40)) {
+    const sw = el('span', 'swatch');
+    sw.dataset.cid = String(c.color);
+    sw.title = `${c.name} (${c.sets} sets)`;
+    sw.style.background = colorHex(c.name);
+    sw.onclick = () => selectColor(String(c.color));
+    row.appendChild(sw);
+    swatches.push(sw);
+  }
+  const sel = el('select');
+  sel.innerHTML = '<option value="">pick colour…</option>' +
+    r.colors.map(c => `<option value="${esc(c.color)}">${esc(c.name)} (${c.sets})</option>`).join('');
+  sel.onchange = () => selectColor(sel.value);
+  row.appendChild(sel);
+
+  if (r.colors.length) selectColor(String(r.colors[0].color));
+
+  const qtyRow = el('div', 'qty-row');
+  const qty = el('input');
+  qty.type = 'number'; qty.value = 1; qty.min = 1;
+  const add = el('button', 'primary', 'Add to pile');
+  add.onclick = async () => {
+    if (!chosen) { alert('Pick a colour first'); return; }
+    add.disabled = true;
+    await fetch('/api/confirm', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ part, color: chosen, qty: Number(qty.value) || 1 }),
+    });
+    box.hidden = true;
+    picked = null;
+    await refreshPile();
+    await refreshPeel();
+  };
+  qtyRow.appendChild(el('span', 'color-name', 'quantity'));
+  qtyRow.appendChild(qty);
+  qtyRow.appendChild(add);
+
+  box.appendChild(row);
+  box.appendChild(qtyRow);
+  box.appendChild(el('p', 'hint',
+    'Colours are the ones this part actually appears in across the catalogue — ' +
+    'rarer colours narrow the sets faster.'));
+}
+
+function colorHex(name) {
+  const map = {
+    black: '#1a1a1a', white: '#f2f2f2', red: '#c91a09', blue: '#0055bf',
+    yellow: '#f2cd37', green: '#237841', "dark bluish gray": '#6c6e68',
+    "light bluish gray": '#a0a5a9', "dark gray": '#57595d', "light gray": '#a0a5a9',
+    tan: '#e4cd9e', brown: '#582a12', orange: '#fe8a18', lime: '#bbE90B',
+    purple: '#81007b', pink: '#fc97ac', "dark red": '#720e0f',
+    "dark blue": '#0a3463', "dark green": '#184632', azure: '#36aebf',
+    "trans-clear": '#e8f0f2', "trans-red": '#c91a09', "trans-yellow": '#f5cd2f',
+    "trans-blue": '#0f62a8', "trans-black": '#14181c', pearl: '#b8bcc0',
+    reddish: '#a8551b', reddish_brown: '#a8551b',
+  };
+  const k = name.toLowerCase();
+  if (map[k]) return map[k];
+  for (const [kk, vv] of Object.entries(map)) {
+    if (k.includes(kk)) return vv;
+  }
+  return '#5a6472';
+}
+
+/* ------------------------------------------------------------------ pile */
+async function refreshPile() {
+  const r = await fetch('/api/pile').then(r => r.json());
+  $('#pile-count').textContent =
+    `${r.count} entr${r.count === 1 ? 'y' : 'ies'} · ${r.distinct} distinct`;
+  const box = $('#pile');
+  box.innerHTML = '';
+  for (const e of r.entries) {
+    const chip = el('span', 'chip');
+    chip.innerHTML =
+      `<img loading="lazy" src="https://cdn.rebrickable.com/media/thumbs/parts/ldraw/${encodeURIComponent(e.color)}/${encodeURIComponent(e.part)}.png" onerror="this.style.opacity=.15">` +
+      `<span title="${esc(e.name)}">${esc(e.name.slice(0, 22))} · ${esc(e.color_name)} ×${e.qty}</span>`;
+    const x = el('button', '', '×');
+    x.title = 'remove';
+    x.onclick = async () => {
+      await fetch('/api/remove', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ part: e.part, color: e.color }),
+      });
+      await refreshPile(); await refreshPeel();
+    };
+    chip.appendChild(x);
+    box.appendChild(chip);
+  }
+  if (!r.count) box.innerHTML = '<div class="empty">Pile is empty — identify a piece to start.</div>';
+  $('#btn-undo').disabled = !r.count;
+}
+
+async function undo() {
+  await fetch('/api/undo', { method: 'POST', body: '{}' });
+  await refreshPile(); await refreshPeel();
+}
+async function clearPile() {
+  if (!confirm('Empty the pile?')) return;
+  await fetch('/api/pile/clear', { method: 'POST', body: '{}' });
+  await refreshPile(); await refreshPeel();
+}
+
+/* ------------------------------------------------------------------ peel */
+async function refreshPeel() {
+  const k = Number($('#k').value) || 12;
+  const yf = $('#year-from').value.trim();
+  const yt = $('#year-to').value.trim();
+  const cand = $('#candidates');
+  cand.innerHTML = '<div class="empty">computing…</div>';
+  try {
+    const qs = new URLSearchParams({ k });
+    if (yf) qs.set('year_from', yf);
+    if (yt) qs.set('year_to', yt);
+    const r = await fetch('/api/peel?' + qs.toString()).then(r => r.json());
+    if (r.error) { cand.innerHTML = `<div class="empty">error: ${esc(r.error)}</div>`; return; }
+    if (r.empty || !r.candidates.length) {
+      cand.innerHTML = '<div class="empty">No candidate sets yet — add more distinct pieces (and prefer rare / unusual ones).</div>';
+      $('#unexplained').textContent = '';
+      return;
+    }
+    cand.innerHTML = '';
+    r.candidates.forEach((c, i) => {
+      const d = el('div', 'cand');
+      const img = c.img || '';
+      d.innerHTML =
+        `${img ? `<img loading="lazy" src="${esc(img)}" onerror="this.style.opacity=.15">` : ''}` +
+        `<div class="meta">` +
+          `<div class="nm">${i + 1}. ${esc(c.name)}</div>` +
+          `<div class="det">${esc(c.set)} · ${esc(c.year)} · ${esc(c.theme)} · ${esc(c.num_parts)} pcs</div>` +
+          `<div class="det">covers ${(c.cov * 100).toFixed(0)}% of pile · ` +
+          `set ${(c.completeness * 100).toFixed(0)}% present · ` +
+          `${c.rare > 0 ? (c.rare * 100).toFixed(0) + '% rare' : 'no rare'} · removed ${c.removed}</div>` +
+        `</div>` +
+        `<div class="score">${c.score.toFixed(3)}</div>`;
+      const b = el('button', '', 'Confirm');
+      b.title = 'Subtract this set\'s parts from the pile';
+      b.onclick = async () => {
+        if (!confirm(`Confirm ${c.set} — ${c.name}?\nThis subtracts its parts from the pile.`)) return;
+        await fetch('/api/confirm-set', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ set: c.set }),
+        });
+        await refreshPile(); await refreshPeel();
+      };
+      d.appendChild(b);
+      cand.appendChild(d);
+    });
+    $('#unexplained').textContent =
+      `${r.pile_keys} distinct pile keys · ${r.unexplained} still unexplained ` +
+      `after ${r.candidates.length} set${r.candidates.length === 1 ? '' : 's'}`;
+  } catch (e) {
+    cand.innerHTML = `<div class="empty">peel failed: ${esc(e.message)}</div>`;
+  }
+}
+
+/* ------------------------------------------------------------------ wire up */
+function wire() {
+  $('#btn-cam').onclick = openCamera;
+  $('#btn-snap').onclick = capture;
+  $('#btn-retake').onclick = retake;
+  $('#file').onchange = onUpload;
+  $('#btn-search').onclick = doSearch;
+  $('#q').oninput = () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(doSearch, 260);
+  };
+  $('#q').onkeydown = (e) => { if (e.key === 'Enter') doSearch(); };
+  $('#color').onchange = doSearch;
+  $('#btn-undo').onclick = undo;
+  $('#btn-clear').onclick = clearPile;
+  $('#btn-peel').onclick = refreshPeel;
+  refreshStatus();
+  refreshPile();
+  refreshPeel();
+}
+
+document.addEventListener('DOMContentLoaded', wire);
