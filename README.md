@@ -15,7 +15,7 @@ Stage 0 (the set-inference matcher) and stage 1 (the web UI) are **built and tes
 | 1 | Web UI: webcam capture, keyword search, confirm, live peeling panel | done |
 | 2 | Minifig + printed/sticker filters, theme filter, sweep list | next |
 | 3 | CLIP top-N thumbnail suggestions, labelled as suggestions | planned |
-| 4 | Containerise for Alshain, HTTPS via NginxProxyManager | planned |
+| 4 | Containerise for Alshain, HTTPS via NginxProxyManager | Docker files ready |
 
 ## Quick start (stage 1 — the workstation)
 
@@ -44,6 +44,35 @@ limits" for why.
 Other endpoints: `/api/status`, `/api/search`, `/api/parts/<pn>`, `/api/pile`,
 `/api/confirm`, `/api/undo`, `/api/remove`, `/api/pile/import`,
 `/api/pile/clear`, `/api/confirm-set`, `/api/peel`.
+
+## Docker (Unraid)
+
+The image is self-contained: it fetches the Rebrickable CSVs and builds
+`index.pkl` on first start (~30 s, ~150 MB), then serves on port 8099.
+
+On the Unraid box, from the repo directory:
+
+```
+cd /mnt/user/appdata/lego-id-build   # wherever you put the clone
+docker compose up -d --build
+```
+
+Then open `http://<unraid-ip>:8099/`.
+
+The compose file mounts `/mnt/user/appdata/lego-id` at `/app` — that volume holds
+`data/` (CSVs), `index.pkl`, `pile.json` and the `library/` render cache, so your
+pile survives rebuilds. The code stays in the image; on first start the
+entrypoint seeds the app files from `/app/code` into the volume. Change the host
+port with `HOST_PORT=8100 docker compose up -d`.
+
+If you would rather point it at the existing local data instead of re-downloading,
+copy `data/` and `index.pkl` into `/mnt/user/appdata/lego-id/` before starting and
+the entrypoint will skip the fetch.
+
+There is no Docker daemon on the Hermes host, so these files were authored and
+validated here (shell syntax, build context, entrypoint seeding, and a simulated
+run of the seeded layout against the real catalogue — 37,421 sets in 2.0 s) but
+not built. Build them on Alshain or Tarazed.
 
 ## Quick start (stage 0 — the CLI)
 
@@ -121,6 +150,11 @@ index.pkl        prebuilt index, ~1.8 s to load into the app
 data/            Rebrickable free CSVs — 148 MB
 refs/            LDraw part renders used for probes
 photos/          test photos used for the recognition experiments
+Dockerfile       image: python:3.12-slim, stdlib only, code in /app/code
+docker-compose.yml  Unraid service: /mnt/user/appdata/lego-id -> /app
+docker-entrypoint.sh  seeds code into the volume, builds index on first run
+.dockerignore    keeps data/, index.pkl and photos out of the build context
+setup.sh         fetches the CSVs and builds index.pkl
 README.md        this file
 ```
 

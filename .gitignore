@@ -17,3 +17,6 @@ refs/
 *.png
 *.jpg
 __pycache__/
+
+# Docker build artefacts
+.dockerignore

@@ -1,0 +1,20 @@
+services:
+  lego-id:
+    build: .
+    image: lego-id:stage1
+    container_name: lego-id
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-8099}:8099"
+    volumes:
+      # Unraid appdata convention. Holds data/ (CSVs), index.pkl, pile.json
+      # and the library/ render cache. The code itself stays in the image.
+      - /mnt/user/appdata/lego-id:/app
+    environment:
+      - TZ=Australia/Sydney
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8099/api/status')"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
