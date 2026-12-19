@@ -141,6 +141,14 @@ effect without touching `auth.json` or `pile.json`.
 
 Change the host port with `HOST_PORT=8100 docker compose up -d`.
 
+**Permissions.** A bind mount carries the *host* directory's ownership — usually
+root:root or an arbitrary Unraid user, not uid 1000. The entrypoint therefore
+starts as root, chowns `/app` to uid 1000 (overridable with `APP_UID`/`APP_GID`),
+and drops privileges with `setpriv` before running the server, so the app never
+runs as root. If you would rather not have a root-owning container, run
+`chown -R 1000:1000 /mnt/user/appdata/lego-id` on the host instead and it works
+without the chown step.
+
 The package is private by default, so the Unraid box needs a pull token:
 
 ```
