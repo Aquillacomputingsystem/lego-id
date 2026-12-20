@@ -847,6 +847,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        # HTML must never be cached (it carries the asset version); JS/CSS are
+        # versioned by the ?v= query string the page emits, so they may be
+        # cached but must be revalidated when the version changes.
+        if ctype.startswith("text/html"):
+            self.send_header("Cache-Control", "no-store")
+        else:
+            self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(body)
 
@@ -884,6 +891,33 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Location", where)
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def _versioned_html(self, path):
+        """Serve an HTML page with /static/<name> refs stamped ?v=<mtime>.
+
+        The static handler sends no Cache-Control, so without this the browser
+        may keep an old app.js indefinitely and the UI silently disagrees with
+        the API.  The mtime changes on every edit, so the URL changes with it."""
+        with open(path, "r", encoding="utf-8") as f:
+            html = f.read()
+
+        def stamp(m):
+            name = m.group(1)
+            fp = os.path.join(STATIC, name)
+            try:
+                v = int(os.path.getmtime(fp))
+            except OSError:
+                return m.group(0)
+            return "/static/%s?v=%d" % (name, v)
+
+        html = re.sub(r"/static/([A-Za-z0-9_.-]+)", stamp, html)
+        body = html.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
 
     def _static_asset(self, p):
         """Serve /static/<name> with a strict whitelist -- no path traversal."""
@@ -936,7 +970,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "already set up"}, 409)
             if p in ("/login", "/api/authstate"):
                 if p == "/login":
-                    return self._file(os.path.join(STATIC, "login.html"))
+                    return self._versioned_html(os.path.join(STATIC, "login.html"))
                 return self._json({"needs_setup": False,
                                    "authenticated": bool(user)})
             if not user:
@@ -945,7 +979,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._deny()
 
         if p == "/" or p == "/index.html":
-            return self._file(os.path.join(STATIC, "index.html"))
+            return self._versioned_html(os.path.join(STATIC, "index.html"))
         if p.startswith("/static/"):
             return self._static_asset(p)
 

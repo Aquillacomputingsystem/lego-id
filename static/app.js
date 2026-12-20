@@ -479,8 +479,8 @@ async function refreshPeel() {
       d.appendChild(setThumb(c));
       const meta = el('div', 'meta');
       meta.innerHTML =
-          `<div class="nm">${i + 1}. ${esc(c.name)}</div>` +
-          `<div class="det">${esc(c.set)} · ${esc(c.year)} · ${esc(c.theme)} · ${esc(c.num_parts)} pcs</div>` +
+          `<div class="nm"><span class="setno">${esc(c.set)}</span> ${i + 1}. ${esc(c.name)}</div>` +
+          `<div class="det">${esc(c.year)} · ${esc(c.theme)} · ${esc(c.num_parts)} pcs</div>` +
           `<div class="det">${c.matched} piece${c.matched === 1 ? '' : 's'} matched · ` +
           `set ${(c.completeness * 100).toFixed(1)}% present</div>`;
       d.appendChild(meta);
@@ -497,8 +497,8 @@ async function refreshPeel() {
         d.appendChild(setThumb(c));
         const meta = el('div', 'meta');
         meta.innerHTML =
-            `<div class="nm">${i + 1}. ${esc(c.name)}</div>` +
-            `<div class="det">${esc(c.set)} · ${esc(c.year)} · ${esc(c.theme)} · ${esc(c.num_parts)} pcs</div>` +
+            `<div class="nm"><span class="setno">${esc(c.set)}</span> ${i + 1}. ${esc(c.name)}</div>` +
+            `<div class="det">${esc(c.year)} · ${esc(c.theme)} · ${esc(c.num_parts)} pcs</div>` +
             `<div class="det">covers ${(c.cov * 100).toFixed(0)}% of pile · ` +
             `set ${(c.completeness * 100).toFixed(0)}% present · ` +
             `${c.rare > 0 ? (c.rare * 100).toFixed(0) + '% rare' : 'no rare'} · removed ${c.removed}</div>`;

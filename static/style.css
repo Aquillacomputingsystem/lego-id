@@ -152,6 +152,10 @@ input[type="search"] { flex: 1; min-width: 0; }
 .cand .meta { flex: 1; min-width: 0; }
 .cand .nm { font-size: 12.5px; font-weight: 600; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
+.cand .setno { display: inline-block; margin-right: 7px; padding: 1px 5px;
+  font-size: 11px; font-weight: 700; letter-spacing: .2px;
+  color: #0d0f12; background: var(--accent); border-radius: 4px;
+  vertical-align: 1px; font-variant-numeric: tabular-nums; }
 .cand .det { font-size: 11px; color: var(--dim); }
 .cand .score { font-size: 11px; color: var(--accent); text-align: right;
   min-width: 64px; }
