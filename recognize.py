@@ -36,6 +36,13 @@ from collections import defaultdict
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIBRARY = os.path.join(HERE, "library")
 EMB_CACHE = os.path.join(HERE, "clip_embeddings.pkl")
+PROBE_FILE = os.path.join(HERE, ".probe_failed.json")
+# Bound the work one request may do.  A miss costs FETCH_TIMEOUT seconds,
+# so the walk must be small enough that a call always finishes well inside
+# a reverse proxy's gateway timeout.
+FETCH_TIMEOUT = 3
+MAX_FETCH_PER_CALL = 60
+FETCH_WORKERS = 12
 
 _CDN = "https://cdn.rebrickable.com/media/parts/ldraw/{color}/{part}.png"
 
@@ -146,7 +153,7 @@ def _fetch_render(part, colours):
         try:
             req = urllib.request.Request(_CDN.format(color=c, part=part),
                                          headers={"User-Agent": "BrickID/1.0"})
-            blob = urllib.request.urlopen(req, timeout=10).read()
+            blob = urllib.request.urlopen(req, timeout=FETCH_TIMEOUT).read()
             if blob[:4] == b"\x89PNG":
                 with open(dst, "wb") as f:
                     f.write(blob)
@@ -174,13 +181,48 @@ def _is_known_missing(pn, colours):
         return False
 
 
+def _load_probe_failed():
+    """Restore the set of parts already probed with no render.
+
+    Memory-only meant every restart re-walked the catalogue and paid a
+    timeout per unrenderable part -- minutes on a cold library.
+    """
+    global _probe_failed
+    if _probe_failed:
+        return
+    try:
+        import json
+        if os.path.exists(PROBE_FILE):
+            with open(PROBE_FILE, "r") as f:
+                rows = json.load(f)
+            for r in rows or []:
+                if isinstance(r, list) and len(r) == 2:
+                    _probe_failed.add((str(r[0]), str(r[1])))
+    except Exception:
+        pass
+
+
+def _save_probe_failed():
+    try:
+        import json
+        tmp = PROBE_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(sorted([list(x) for x in _probe_failed]), f)
+        os.replace(tmp, PROBE_FILE)
+    except Exception:
+        pass
+
+
 def _mark_probe_failed(pn, colours):
     global _probe_failed
+    before = len(_probe_failed)
     try:
         for c in colours or ["0"]:
             _probe_failed.add((pn, str(c)))
     except Exception:
         pass
+    if len(_probe_failed) != before:
+        _save_probe_failed()
 
 
 def _load_emb_cache():
@@ -281,19 +323,30 @@ def recognise(photo_path, data, colour=None, limit=6, pool_max=1200):
     # call still spent ~30 s fetching 106 more, most of them 404s, and the
     # next call repeated the exercise.  Treat "thin" as a fraction of the
     # goal instead, and never retry a part already known to be unavailable.
+    _load_probe_failed()
     thin = len(cached) < max(200, int(pool_max * 0.9))
     if thin:
         have = set(cached)
         need = [p for p in pool if p not in have]
-        budget = max(0, pool_max - len(cached))
-        fetched = 0
+        # A per-call ceiling, not just a pool ceiling.  Each miss costs up to
+        # FETCH_TIMEOUT seconds, so an unbounded walk over a cold library ran
+        # for minutes and the reverse proxy returned its own HTML error page.
+        budget = min(max(0, pool_max - len(cached)), MAX_FETCH_PER_CALL)
+        # Serial fetching cost ~12 s per call on a cold library (each miss is a
+        # socket timeout).  Do the same work across a small pool so a single
+        # request stays well inside a reverse proxy's gateway timeout.
+        todo = []
         for p in need:
-            if fetched >= budget:
+            if len(todo) >= budget:
                 break
             if _is_known_missing(p, cbp.get(p, ["0"])[:4]):
                 continue
-            _fetch_render(p, cbp.get(p, ["0"])[:4])
-            fetched += 1
+            todo.append(p)
+        if todo:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as ex:
+                list(ex.map(lambda pn: _fetch_render(pn, cbp.get(pn, ["0"])[:4]),
+                            todo))
         cached = [p for p in pool if os.path.exists(os.path.join(LIBRARY, f"{p}.png"))]
 
     if not cached:

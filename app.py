@@ -1395,6 +1395,20 @@ def main():
           f"{len(eng['data']['part_names'])} parts in {eng['load_seconds']}s",
           file=sys.stderr)
 
+    # Warm the recogniser in the background.  Loading CLIP is ~10-15 s and
+    # used to land on the user's first capture, which is long enough for a
+    # reverse proxy to time out and answer with its own HTML error page.
+    def _warm():
+        try:
+            import recognize
+            recognize._load_model()
+            recognize._load_emb_cache()
+            recognize._load_probe_failed()
+        except Exception as e:
+            print(f"  recogniser warm-up skipped: {e}", file=sys.stderr)
+
+    threading.Thread(target=_warm, daemon=True).start()
+
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     print(f"BrickID stage 1 -> http://{a.host}:{a.port}/", file=sys.stderr)
     srv.serve_forever()

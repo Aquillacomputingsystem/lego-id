@@ -30,3 +30,7 @@ settings.json
 settings.json.tmp
 clip_embeddings.pkl
 clip_embeddings.pkl.tmp
+
+.probe_failed.json
+.probe_failed.json.tmp
+probe_failed.json

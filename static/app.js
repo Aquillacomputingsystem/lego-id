@@ -225,10 +225,28 @@ async function doSuggest() {
   btn.disabled = true;
   out.innerHTML = '<div class="empty">comparing photo against catalogue…</div>';
   try {
-    const r = await fetch('/api/recognise', {
+    const resp = await fetch('/api/recognise', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ image: dataUrl, colour: $('#color').value || null }),
-    }).then(r => r.json());
+    });
+    // A proxy timeout or a post-logout redirect answers with an HTML page, so
+    // r.json() used to throw "Unexpected token '<'".  Say what actually
+    // happened instead of surfacing a parser message.
+    const ctype = resp.headers.get('Content-Type') || '';
+    const raw = await resp.text();
+    if (!ctype.includes('application/json')) {
+      if (resp.status === 401) {
+        out.innerHTML = '<div class="empty">Session expired — sign in again, then retry.</div>';
+      } else if (resp.status === 502 || resp.status === 504 || resp.status === 503) {
+        out.innerHTML = '<div class="empty">Detection timed out at the proxy. Retry — the ' +
+          'render cache now keeps progress between attempts.</div>';
+      } else {
+        out.innerHTML = '<div class="empty">Detection failed (HTTP ' + resp.status +
+          ') — the server returned a non-JSON reply.</div>';
+      }
+      return;
+    }
+    const r = JSON.parse(raw);
     if (r.error) { out.innerHTML = `<div class="empty">${esc(r.error)}</div>`; return; }
     if (!r.hits || !r.hits.length) {
       out.innerHTML = '<div class="empty">No suggestions — try a colour filter, or search by name.</div>';
