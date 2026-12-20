@@ -183,3 +183,5 @@ header .who button:hover { color: #e8eaed; border-color: #4a505a; }
 .settings .setting-row span { min-width: 150px; }
 .settings input[type="password"] { flex: 1; max-width: 360px; }
 .settings small { color: var(--dim); font-size: 10.5px; }
+
+.suggest-note{font-size:11px;color:var(--dim);margin:4px 0 8px;line-height:1.35}

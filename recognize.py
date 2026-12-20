@@ -35,7 +35,9 @@ from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIBRARY = os.path.join(HERE, "library")
-EMB_CACHE = os.path.join(HERE, "clip_embeddings.pkl")
+# Versioned by model: embeddings are not portable between ViT-B-32 (512-d)
+# and ViT-L-14 (768-d), and a stale cache would fail the similarity matmul.
+EMB_CACHE = os.path.join(HERE, "clip_embeddings_l14.pkl")
 PROBE_FILE = os.path.join(HERE, ".probe_failed.json")
 # Bound the work one request may do.  A miss costs FETCH_TIMEOUT seconds,
 # so the walk must be small enough that a call always finishes well inside
@@ -46,6 +48,21 @@ FETCH_WORKERS = 12
 
 _CDN = "https://cdn.rebrickable.com/media/parts/ldraw/{color}/{part}.png"
 
+# ViT-L-14 measured against ViT-B-32 on the repo's own photos (1095-part pool):
+#   B-32   3001 photo -> rank 6 (3020 plate 0.802 beat it at 0.781)
+#         3003 photo -> not in the top 6
+#   L-14   3001 photo -> rank 1 (0.771, margin only 0.006 over 3011)
+#         3003 photo -> still not ranked (3003a 5th) -- oblique, shadowed shot
+# L-14 is finer but far from reliable: the score spread is tiny because CLIP
+# is judging "a plastic brick", not stud count or rim height.  Do not present
+# its numbers as a probability.  See SCORE_NOTE.
+MODEL_NAME = "ViT-L-14"
+MODEL_PRETRAINED = "laion2b_s32b_b82k"
+MODEL_DIM = 768
+SCORE_NOTE = ("Scores are CLIP cosine similarity, not a probability: the "
+              "true part often scores within 0.01 of the runner-up. "
+              "Treat the list as a shortlist to eyeball.")
+
 # ---------------------------------------------------------------- lazy globals
 _model = None
 _preprocess = None
@@ -54,6 +71,7 @@ _model_lock = threading.Lock()
 _emb = {}                      # part_num -> tensor
 _probe_failed = set()          # (part, colour) probes that yielded no render
 _emb_dirty = False
+_emb_model = None             # model that produced _emb; guards the dim
 
 
 def _load_model():
@@ -70,7 +88,7 @@ def _load_model():
             _imports()
             import open_clip
         model, _, pre = open_clip.create_model_and_transforms(
-            "ViT-B-32", pretrained="laion2b_s34b_b79k", device="cpu")
+            MODEL_NAME, pretrained=MODEL_PRETRAINED, device="cpu")
         model.eval()
         _model, _preprocess = model, pre
     return _model
@@ -227,7 +245,7 @@ def _mark_probe_failed(pn, colours):
 
 def _load_emb_cache():
     """Restore part -> embedding tensor from disk (one-time, ~tiny)."""
-    global _emb
+    global _emb, _emb_model
     if _emb:
         return
     try:
@@ -236,7 +254,16 @@ def _load_emb_cache():
             with open(EMB_CACHE, "rb") as f:
                 got = pickle.load(f)
             if isinstance(got, dict) and got:
-                _emb = got
+                # Reject a cache made by a different model: dims differ and
+                # the matmul would explode (or silently mismatch).
+                any_v = next(iter(got.values()))
+                if tuple(getattr(any_v, "shape", ())) == (1, MODEL_DIM):
+                    _emb = got
+                    _emb_model = MODEL_NAME
+                else:
+                    print(f"[recognize] ignoring embedding cache for "
+                          f"{getattr(any_v, 'shape', '?')} (model is {MODEL_NAME})",
+                          file=sys.stderr)
     except Exception:
         _emb = {}
 
@@ -277,6 +304,100 @@ def _embed_render(path):
     return _embed_image(path)
 
 
+# ---------------------------------------------------------------- colour from photo
+_color_rgb = None
+
+
+def _load_color_meta():
+    """{colour_id: {"rgb": (r, g, b), "parts": n}} from data/colors.csv.
+
+    The engine only keeps colour *names*, and the suggestion thumbnails need
+    to be rendered in the colour the user is actually holding -- so the photo's
+    dominant colour is mapped to a catalogue colour.  `parts` is carried so
+    common colours win over near-identical rarities (Modulex Red vs Red).
+    """
+    global _color_rgb
+    if _color_rgb is not None:
+        return _color_rgb
+    import csv
+    out = {}
+    try:
+        with open(os.path.join(HERE, "data", "colors.csv"), newline="") as f:
+            for r in csv.DictReader(f):
+                try:
+                    if str(r.get("is_trans", "")).strip().lower() == "true":
+                        continue
+                    h = (r.get("rgb") or "").strip()
+                    if len(h) != 6:
+                        continue
+                    cid = str(r["id"])
+                    n = int(r.get("num_parts") or 0)
+                    out[cid] = {"rgb": (int(h[0:2], 16), int(h[2:4], 16),
+                                        int(h[4:6], 16)),
+                                "parts": n}
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    _color_rgb = out
+    return out
+
+
+def _load_color_rgb():
+    """{colour_id: (r, g, b)} -- kept for callers that only want the RGB."""
+    return {k: v["rgb"] for k, v in _load_color_meta().items()}
+
+
+def photo_colour_id(photo_path):
+    """Nearest catalogue colour for the dominant non-background colour in a
+    photo, or None.  Best-effort: a failed guess is harmless (thumbnails
+    fall back to the neutral render)."""
+    try:
+        from PIL import Image
+        im = Image.open(photo_path).convert("RGB")
+        # Centre crop: the user is told to point at one piece, and the centre
+        # is the piece.  Corner pixels are desk/hand/background.
+        w, h = im.size
+        side = max(32, int(min(w, h) * 0.45))
+        left, top = (w - side) // 2, (h - side) // 2
+        box = im.crop((left, top, left + side, top + side)).resize((48, 48))
+        px = list(box.getdata())
+        # Drop near-white/near-black/grey pixels -- background and shadow.
+        sat = []
+        for r, g, b in px:
+            mx, mn = max(r, g, b), min(r, g, b)
+            if mx < 45 or mn > 225:
+                continue
+            if mx - mn < 18:
+                continue
+            sat.append((r, g, b))
+        if len(sat) < 40:
+            return None
+        # Median per channel: robust to a thumb or a shadow in the crop.
+        sat.sort(key=lambda t: t[0] + t[1] + t[2])
+        mid = sat[len(sat) // 2]
+        table = _load_color_meta()
+        if not table:
+            return None
+        # Nearest RGB, then break near-ties by prevalence.  Camera white
+        # balance moves a red pixel by more than the gap between Red
+        # (C91A09) and the 1963-only Modulex Red (B52C20), so within a band
+        # of NEAR the *common* colour is the honest answer.  A genuinely
+        # different hue sits far outside the band and still wins.
+        NEAR = 2500
+        ranked = []
+        for cid, meta in table.items():
+            d = sum((a - b) ** 2 for a, b in zip(mid, meta["rgb"]))
+            ranked.append((d, cid, meta["parts"]))
+        ranked.sort()
+        floor = ranked[0][0]
+        cands = [t for t in ranked if t[0] <= floor + NEAR]
+        best = max(cands, key=lambda t: t[2])[1]
+        return best
+    except Exception:
+        return None
+
+
 # ---------------------------------------------------------------- engine
 def _colours_by_part(data):
     got = defaultdict(list)
@@ -297,6 +418,7 @@ def recognise(photo_path, data, colour=None, limit=6, pool_max=1200):
     this one call; the cache makes subsequent calls on the same colour cheap.
     """
     global _emb_dirty
+    photo_colour = None
     if not os.path.exists(photo_path):
         return {"hits": [], "error": "photo not found"}
     try:
@@ -306,6 +428,9 @@ def recognise(photo_path, data, colour=None, limit=6, pool_max=1200):
 
     allowed = _colour_parts(data, colour)
     cbp = _colours_by_part(data)
+    # Only guess a colour when the user has not picked one.
+    if not colour:
+        photo_colour = photo_colour_id(photo_path)
     _load_emb_cache()
 
     # Candidate pool: parts we already have a render for, or can fetch cheaply.
@@ -383,11 +508,26 @@ def recognise(photo_path, data, colour=None, limit=6, pool_max=1200):
         # A local file always exists for a hit, so the thumbnail cannot 404 the
         # way the CDN sometimes does.
         lib = os.path.join(LIBRARY, f"{p}.png")
+        # Thumbnail colour.  The library holds one neutral render per part
+        # (geometry only), so a hit used to be shown in whatever grey the
+        # render happens to be -- nothing like the piece in the photo.  The
+        # /render/ proxy takes a colour, so ask for the user's chosen colour,
+        # or the colour the photo appears to be, and let the neutral render
+        # be the fallback when the CDN has no render in that colour.
+        want = str(colour) if colour else photo_colour
+        thumb = render_url(p, want or "")
         hits.append({
             "part": p,
             "name": data["part_names"].get(p, ""),
             "score": round(float(val), 4),
-            "thumb": f"/library/{p}.png" if os.path.exists(lib) else render_url(p, colour or ""),
+            "thumb": thumb,
+            "thumb_neutral": f"/library/{p}.png" if os.path.exists(lib) else "",
+            "thumb_colour": want or None,
         })
     return {"hits": hits, "error": None, "pool": len(names),
-            "colour": colour or None}
+            "colour": colour or None,
+            "detected_colour": photo_colour,
+            "detected_colour_name": (data["colors"].get(photo_colour, "")
+                                     if photo_colour else ""),
+            "score_note": SCORE_NOTE,
+            "model": MODEL_NAME}

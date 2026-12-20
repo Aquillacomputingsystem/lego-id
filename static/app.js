@@ -254,16 +254,32 @@ async function doSuggest() {
     }
     out.innerHTML = '';
     const head = el('div', 'suggest-head');
-    head.textContent = `Suggestions (compared against ${r.pool} parts` +
-      (r.colour ? `, colour ${r.colour}` : ', no colour filter') + ') — tap the right one:';
+    let sub = `Suggestions (compared against ${r.pool} parts`;
+    if (r.colour) sub += `, colour ${r.colour}`;
+    else if (r.detected_colour_name) sub += `, photo looks ${r.detected_colour_name}`;
+    sub += ') — tap the right one:';
+    head.textContent = sub;
     out.appendChild(head);
+    // The scores are CLIP cosine similarity, not probabilities.  Showing a
+    // bare "0.771" invited people to read it as 77% confident when the
+    // runner-up is typically within 0.01 -- say so, once, in the header.
+    if (r.score_note) {
+      const note = el('div', 'suggest-note');
+      note.textContent = r.score_note;
+      out.appendChild(note);
+    }
     for (const h of r.hits) {
       const d = el('div', 'result');
+      // Prefer the colour-matched render; fall back to the neutral library
+      // render if the CDN has no render in that colour (or it fails to load).
+      const src0 = h.thumb || h.thumb_neutral || '';
       d.innerHTML =
-        `<img src="${esc(h.thumb)}" onerror="this.classList.add('noimg')">` +
+        `<img src="${esc(src0)}" onerror="this.classList.add('noimg')">` +
         `<div class="pn">${esc(h.part)}</div>` +
         `<div class="nm" title="${esc(h.name)}">${esc(h.name)}</div>` +
-        `<div class="pn">${h.score.toFixed(3)}</div>`;
+        `<div class="pn score" title="CLIP similarity, not a probability">~${h.score.toFixed(3)}</div>`;
+      const im = d.querySelector('img');
+      if (im) { im.onerror = () => { im.classList.add('noimg'); if (h.thumb_neutral && im.src.indexOf(h.thumb_neutral) < 0) im.src = h.thumb_neutral; }; }
       d.onclick = () => pick(h.part, h.name);
       out.appendChild(d);
     }

@@ -221,6 +221,19 @@ Synthetic tests (random subsets of real sets, so the truth is known):
 - Automatic photo recognition is **not** the primary path. Tested against real part
   photos, silhouette matching scored 0.007 margin and CLIP 0.006–0.013 on 18
   candidates — far too thin for 63,000 parts. The camera is a hint; a human confirms.
+- Recogniser model: **ViT-L-14** (laion2b_s32b_b82k). Against a 1095-part
+  render pool it ranks the correct brick 1st on one of two real photos
+  (3001, 0.771 — only 0.006 ahead of 3011) and misses the other completely
+  (3003: 3003a 5th, 2357 false positive at 0.802). Its predecessor ViT-B-32
+  had 3001 6th and 3003 unranked. The scores are raw cosine similarity, not
+  probabilities, and the UI says so; the pipeline re-embeds the whole library
+  with the new model (338 s on CPU), so a model swap is not free.
+- Suggestion thumbnails are colour-matched where possible: the photo's dominant
+  saturated colour is mapped to the nearest catalogue colour (near-ties broken
+  by prevalence — a handheld red 2x4 resolves to Red, not the 1963 Modulex Red),
+  and the hit's render is requested in that colour via /render/. Fallback is the
+  neutral library render when the CDN has no render in that colour or the photo
+  is too grey to guess (3003).
 - Colour is chosen explicitly — old vs new greys are genuinely hard to tell apart.
 - Spare/extra parts are not distinguished.
 - Sets sharing a mould come out as a family; year and part count separate them.
