@@ -426,6 +426,19 @@ async function clearPile() {
 }
 
 /* ------------------------------------------------------------------ peel */
+/* A set's catalogue image, served through our own /render/ proxy.  Missing
+   images degrade to a neutral placeholder rather than a broken icon. */
+function setThumb(c) {
+  const img = document.createElement('img');
+  img.alt = c.name || c.set;
+  img.loading = 'eager';   // the panel sits below the fold; lazy never fires
+  if (!c.img) { img.classList.add('noimg'); img.title = 'no image in catalogue'; return img; }
+  img.src = c.img;
+  img.onerror = () => { img.removeAttribute('src'); img.classList.add('noimg');
+                        img.title = 'no image in catalogue'; };
+  return img;
+}
+
 async function refreshPeel() {
   const k = Number($('#k').value) || 12;
   const yf = $('#year-from').value.trim();
@@ -463,14 +476,15 @@ async function refreshPeel() {
 
     matched.forEach((c, i) => {
       const d = el('div', 'cand');
-      d.innerHTML =
-        `<div class="meta">` +
+      d.appendChild(setThumb(c));
+      const meta = el('div', 'meta');
+      meta.innerHTML =
           `<div class="nm">${i + 1}. ${esc(c.name)}</div>` +
           `<div class="det">${esc(c.set)} · ${esc(c.year)} · ${esc(c.theme)} · ${esc(c.num_parts)} pcs</div>` +
           `<div class="det">${c.matched} piece${c.matched === 1 ? '' : 's'} matched · ` +
-          `set ${(c.completeness * 100).toFixed(1)}% present</div>` +
-        `</div>` +
-        `<div class="score">${c.score.toFixed(3)}</div>`;
+          `set ${(c.completeness * 100).toFixed(1)}% present</div>`;
+      d.appendChild(meta);
+      d.appendChild(el('div', 'score', c.score.toFixed(3)));
       cand.appendChild(d);
     });
 
@@ -480,15 +494,16 @@ async function refreshPeel() {
       cand.appendChild(phead);
       r.candidates.forEach((c, i) => {
         const d = el('div', 'cand best');
-        d.innerHTML =
-          `<div class="meta">` +
+        d.appendChild(setThumb(c));
+        const meta = el('div', 'meta');
+        meta.innerHTML =
             `<div class="nm">${i + 1}. ${esc(c.name)}</div>` +
             `<div class="det">${esc(c.set)} · ${esc(c.year)} · ${esc(c.theme)} · ${esc(c.num_parts)} pcs</div>` +
             `<div class="det">covers ${(c.cov * 100).toFixed(0)}% of pile · ` +
             `set ${(c.completeness * 100).toFixed(0)}% present · ` +
-            `${c.rare > 0 ? (c.rare * 100).toFixed(0) + '% rare' : 'no rare'} · removed ${c.removed}</div>` +
-          `</div>` +
-          `<div class="score">${c.score.toFixed(3)}</div>`;
+            `${c.rare > 0 ? (c.rare * 100).toFixed(0) + '% rare' : 'no rare'} · removed ${c.removed}</div>`;
+        d.appendChild(meta);
+        d.appendChild(el('div', 'score', c.score.toFixed(3)));
         const b = el('button', '', 'Confirm');
         b.title = 'Subtract this set parts from the pile';
         b.onclick = async () => {

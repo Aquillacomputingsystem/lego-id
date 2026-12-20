@@ -148,6 +148,7 @@ input[type="search"] { flex: 1; min-width: 0; }
 }
 .cand img { width: 56px; height: 42px; object-fit: contain; background: #0d0f12;
   border-radius: 5px; }
+.cand img.noimg { border: 1px dashed var(--line); background: #0d0f12; }
 .cand .meta { flex: 1; min-width: 0; }
 .cand .nm { font-size: 12.5px; font-weight: 600; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }

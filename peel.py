@@ -51,6 +51,16 @@ def re_alt(s):
     return m.group(1) if m else s
 
 
+def set_thumb(set_num):
+    """Same-origin set image URL.  Imported lazily to avoid a circular import
+    (app imports peel); the CLI has no HTTP server so it yields ''."""
+    try:
+        from app import set_thumb as _st
+        return _st(set_num)
+    except Exception:
+        return ""
+
+
 def eligible(data, s, year_from=None, year_to=None, theme=None,
              min_parts=30, allow_bundles=False):
     meta = data["sets"].get(s)
@@ -220,6 +230,7 @@ def rank_sets(pile, data, idf, rev, year_from=None, year_to=None, theme=None,
             "name": meta["name"], "year": meta["year"],
             "theme": data["themes"].get(str(meta["theme"]), "?"),
             "num_parts": meta["num_parts"],
+            "img": set_thumb(s) if (meta.get("img") or "").strip() else "",
         })
 
     ranked.sort(key=lambda r: (-r["score"], -r["matched"], r["set"]))

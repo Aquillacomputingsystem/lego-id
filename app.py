@@ -678,6 +678,65 @@ def _pick_colour(pn, color):
     return "0"
 
 
+def _set_image_path(set_num):
+    """Cache path for a set catalogue image."""
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", str(set_num))
+    return os.path.join(RENDERS, "set_" + safe + ".png")
+
+
+_SET_THUMB_PX = 260          # catalogue scans run to 1.7 MB; a tile needs far less
+
+
+def _shrink_set_image(path):
+    """Downscale a cached set scan in place.  Rebrickable serves some sets at
+    full catalogue resolution (up to ~1.7 MB), which is absurd for a 56x42
+    tile.  Best-effort: any failure leaves the original in place."""
+    try:
+        from PIL import Image
+    except Exception:
+        return path
+    try:
+        im = Image.open(path)
+        if max(im.size) <= _SET_THUMB_PX:
+            return path
+        im = im.convert("RGB")
+        im.thumbnail((_SET_THUMB_PX, _SET_THUMB_PX), Image.LANCZOS)
+        tmp = path + ".shrink.jpg"
+        im.save(tmp, "JPEG", quality=82, optimize=True)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+    return path
+
+
+def resolve_set_image(set_num):
+    """Cache path for a set's catalogue image, or None if the catalogue has
+    none for that set.  Same server-side proxy as part renders: the browser
+    never talks to the CDN."""
+    key = f"set:{set_num}|img"
+    dst = _set_image_path(set_num)
+    if os.path.exists(dst) and os.path.getsize(dst) > 500:
+        return dst
+    with _render_lock:
+        if key in _render_miss:
+            return None
+    meta = engine()["data"]["sets"].get(set_num)
+    url = ((meta or {}).get("img") or "").strip()
+    if url:
+        got = _fetch_cdn_image(url, dst)
+        if got:
+            return _shrink_set_image(got)
+    with _render_lock:
+        _render_miss.add(key)
+    _remember_miss(key)
+    return None
+
+
+def set_thumb(set_num):
+    """Same-origin URL for a set image, or '' when the set has none."""
+    return f"/render/sets/{urllib.parse.quote(str(set_num), safe='')}.png"
+
+
 def resolve_render(pn, color=""):
     """The cache path for a part render, trying the requested colour then the
     part's default.  None when the CDN has nothing for the part at all.
@@ -934,6 +993,18 @@ class Handler(BaseHTTPRequestHandler):
                 "in_sets": d["part_any_count"].get(pn, 0),
                 "colors": colors_for_part(pn),
             })
+
+        if p.startswith("/render/sets/") and p.endswith(".png"):
+            sn = unquote(p[len("/render/sets/"):-4])
+            if not sn or "/" in sn or "\\" in sn or sn in (".", ".."):
+                return self._json({"error": "no route"}, 404)
+            try:
+                path = resolve_set_image(sn)
+            except Exception:
+                path = None
+            if not path:
+                return self._json({"error": "no image"}, 404)
+            return self._file(path, "image/jpeg")
 
         if p.startswith("/render/"):
             # Same-origin thumbnail: the browser asks us, we fetch the LDraw
